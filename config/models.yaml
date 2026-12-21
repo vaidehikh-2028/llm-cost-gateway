@@ -1,0 +1,18 @@
+# The AI models the gateway can use.
+# Apps ask for a short alias ("small" or "large"); the gateway looks up which
+# provider and real model name that alias means.
+# Prices are in US dollars per 1 million tokens. Check them against the
+# provider's pricing page before relying on cost numbers.
+
+models:
+  small:
+    provider: groq
+    name: llama-3.1-8b-instant
+    input_per_million: 0.05
+    output_per_million: 0.08
+
+  large:
+    provider: groq
+    name: openai/gpt-oss-120b
+    input_per_million: 0.15
+    output_per_million: 0.60

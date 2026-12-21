@@ -1,0 +1,7 @@
+fastapi==0.168.4
+uvicorn[standard]
+openai==3.74.1
+pydantic-settings
+pyyaml
+pytest
+httpx
