@@ -1,18 +1,23 @@
 # The AI models the gateway can use.
 # Apps ask for a short alias ("small" or "large"); the gateway looks up which
 # provider and real model name that alias means.
-# Prices are in US dollars per 1 million tokens. Check them against the
-# provider's pricing page before relying on cost numbers.
+# Prices are in US dollars per 1 million tokens, from Google's Gemini API
+# pricing page (standard paid tier). Both models are free on the free tier;
+# these prices show what the same traffic would cost a paying company.
+# Check them against https://ai.google.dev/pricing before quoting cost numbers.
 
 models:
   small:
-    provider: groq
-    name: llama-3.1-8b-instant
-    input_per_million: 0.05
-    output_per_million: 0.08
+    provider: gemini
+    name: gemini-3.1-flash-lite   # Google's most cost-efficient model
+    input_per_million: 0.25
+    output_per_million: 1.50
 
   large:
-    provider: groq
-    name: openai/gpt-oss-120b
-    input_per_million: 0.15
-    output_per_million: 0.60
+    provider: gemini
+    name: gemini-3.8-flash        # Google's most capable Flash model
+    input_per_million: 1.50       # standard price from 1 January 2027 ($0.75 introductory until then)
+    output_per_million: 7.50      # ($3.75 introductory until 31 December 2026)
+
+# To use Groq instead, set provider: groq and a Groq model name, and put
+# GROQ_API_KEY in .env.

@@ -18,17 +18,17 @@ def ask(client, model="small", team=None, feature=None):
 
 
 def test_cost_formula_uses_separate_input_and_output_prices():
-    small = get_models()["small"]  # $0.05 per 1M input, $0.08 per 1M output
-    assert cost_usd(small, 1_000_000, 0) == pytest.approx(0.05)
-    assert cost_usd(small, 0, 1_000_000) == pytest.approx(0.08)
-    assert cost_usd(small, 12, 3) == pytest.approx((12 * 0.05 + 3 * 0.08) / 1_000_000)
+    small = get_models()["small"]  # $0.25 per 1M input, $1.50 per 1M output
+    assert cost_usd(small, 1_000_000, 0) == pytest.approx(0.25)
+    assert cost_usd(small, 0, 1_000_000) == pytest.approx(1.50)
+    assert cost_usd(small, 12, 3) == pytest.approx((12 * 0.25 + 3 * 1.50) / 1_000_000)
 
 
 def test_reply_says_what_the_request_cost(client):
     response = ask(client, model="large")  # fake AI: 12 input + 3 output tokens
     expected = cost_usd(get_models()["large"], 12, 3)
     assert float(response.headers["X-Gateway-Cost-USD"]) == pytest.approx(expected)
-    assert response.headers["X-Gateway-Model"] == "openai/gpt-oss-120b"
+    assert response.headers["X-Gateway-Model"] == "gemini-3.8-flash"
 
 
 def test_usage_totals_per_team_and_model(client):

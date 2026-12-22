@@ -82,7 +82,7 @@ def test_over_budget_downgrade_team_gets_the_cheap_model(client, fake_llm):
     response = ask(client, "support", model="large")
     assert response.status_code == 200
     assert response.headers["X-Gateway-Budget-Downgraded"] == "true"
-    assert response.headers["X-Gateway-Model"] == "llama-3.1-8b-instant"
+    assert response.headers["X-Gateway-Model"] == "gemini-3.1-flash-lite"
     assert fake_llm.calls[0][0].alias == "small"
 
 

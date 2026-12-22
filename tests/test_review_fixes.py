@@ -71,13 +71,13 @@ def test_budget_downgrade_is_not_counted_as_a_routing_saving(client):
     reply = chat(client, model="auto", question="Explain step by step why our design trades latency for cost",
                  headers={"X-Cache": "skip"})
     assert reply.headers["X-Gateway-Route"].startswith("large")  # the router wanted the strong model
-    assert reply.headers["X-Gateway-Model"] == "llama-3.1-8b-instant"  # the budget forced the cheap one
+    assert reply.headers["X-Gateway-Model"] == "gemini-3.1-flash-lite"  # the budget forced the cheap one
     assert saved_usd_of_last_request() == 0.0
 
 
 def test_the_routers_own_cheap_choice_still_counts_as_a_saving(client):
     reply = chat(client, model="auto", question="What is the capital of France?", headers={"X-Cache": "skip"})
-    assert reply.headers["X-Gateway-Model"] == "llama-3.1-8b-instant"
+    assert reply.headers["X-Gateway-Model"] == "gemini-3.1-flash-lite"
     assert saved_usd_of_last_request() > 0
 
 

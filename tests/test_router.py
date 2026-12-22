@@ -43,14 +43,14 @@ def test_rules_call_code_and_reasoning_hard(question):
 
 def test_auto_sends_easy_questions_to_the_cheap_model(client, fake_llm):
     response = ask(client, "How do I install Python on Windows?")
-    assert response.headers["X-Gateway-Model"] == "llama-3.1-8b-instant"
+    assert response.headers["X-Gateway-Model"] == "gemini-3.1-flash-lite"
     assert response.headers["X-Gateway-Route"].startswith("small; p_easy=0.80; method=rules")
     assert fake_llm.calls[0][0].alias == "small"
 
 
 def test_auto_sends_hard_questions_to_the_expensive_model(client, fake_llm):
     response = ask(client, "Design a database schema for a library with loans and fines")
-    assert response.headers["X-Gateway-Model"] == "openai/gpt-oss-120b"
+    assert response.headers["X-Gateway-Model"] == "gemini-3.8-flash"
     assert response.headers["X-Gateway-Route"].startswith("large;")
 
 

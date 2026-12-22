@@ -17,10 +17,10 @@ def test_forwards_question_and_returns_openai_format(client, fake_llm):
     body = response.json()
     assert body["choices"][0]["message"]["content"] == "Paris"
     assert body["usage"] == {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}
-    assert body["model"] == "llama-3.1-8b-instant"  # the alias was turned into the real model name
+    assert body["model"] == "gemini-3.1-flash-lite"  # the alias was turned into the real model name
 
     model, messages, _ = fake_llm.calls[0]
-    assert model.provider == "groq"
+    assert model.provider == "gemini"
     assert messages == [{"role": "user", "content": "Capital of France?"}]
 
 
