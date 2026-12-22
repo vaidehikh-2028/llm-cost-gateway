@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     cache_similarity_threshold: float = 0.92  # how alike two questions must be to share an answer (0 to 1)
     cache_max_age_hours: int = 24  # older answers are not reused, so stale information expires
 
+    # Smart router (used when an app asks for model "auto")
+    router_model_path: Path = Path("models/router.joblib")  # made by scripts/train_router.py
+    router_embedder: str = "sentence-transformers"  # must match the embedder the router was trained with
+    router_threshold: float = 0.6  # p_easy at or above this goes to the cheap model
+
 
 class ModelInfo(BaseModel):
     """One entry from config/models.yaml."""

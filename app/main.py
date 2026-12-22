@@ -20,6 +20,7 @@ from app.db import RequestRecord, Store
 from app.embeddings import Embedder, SentenceTransformerEmbedder
 from app.pricing import cost_usd
 from app.providers import LLMClient
+from app.router import EXPENSIVE, RouteDecision, Router
 
 
 @asynccontextmanager
@@ -32,7 +33,7 @@ async def lifespan(app: FastAPI):
     await store.close()
 
 
-app = FastAPI(title="LLM Cost Gateway", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="LLM Cost Gateway", version="0.4.0", lifespan=lifespan)
 
 
 class Message(BaseModel):
@@ -75,6 +76,18 @@ def get_embedder() -> Embedder:
     return _embedder
 
 
+_router: Router | None = None
+
+
+def get_router() -> Router:
+    """Loads the trained router once (tests swap in their own)."""
+    global _router
+    if _router is None:
+        s = get_settings()
+        _router = Router(s.router_model_path, s.router_embedder, s.router_threshold)
+    return _router
+
+
 def get_cache(store: Store = Depends(get_store), embedder: Embedder = Depends(get_embedder)) -> SemanticCache:
     settings = get_settings()
     return SemanticCache(store, embedder, settings.cache_similarity_threshold, settings.cache_max_age_hours)
@@ -96,6 +109,12 @@ def openai_reply(model_name: str, text: str, input_tokens: int, output_tokens: i
     }
 
 
+def add_route_header(response: Response, route: RouteDecision | None) -> None:
+    """Explains the router's choice, e.g. "small; p_easy=0.83; method=model"."""
+    if route:
+        response.headers["X-Gateway-Route"] = f"{route.model_alias}; p_easy={route.p_easy:.2f}; method={route.method}"
+
+
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
@@ -111,12 +130,13 @@ async def chat_completions(
     llm: LLMClient = Depends(get_llm_client),
     store: Store = Depends(get_store),
     cache: SemanticCache = Depends(get_cache),
+    router: Router = Depends(get_router),
 ) -> dict:
     models = get_models()
-    alias = request.model or get_settings().default_model
-    if alias not in models:
-        raise HTTPException(status_code=400, detail=f"Unknown model '{alias}'. Choose one of: {sorted(models)}")
-    model = models[alias]
+    requested = request.model or get_settings().default_model
+    if requested != "auto" and requested not in models:
+        raise HTTPException(status_code=400,
+                            detail=f"Unknown model '{requested}'. Choose one of: {sorted(models) + ['auto']}")
     messages = [m.model_dump() for m in request.messages]
     started = time.perf_counter()
 
@@ -128,8 +148,17 @@ async def chat_completions(
     else:
         skip = skip_reason(messages, request.temperature)  # personal, live or creative
 
+    # The question's embedding is needed by the cache and by a trained router:
+    # compute it once and share it.
+    needs_embedding = skip is None or (requested == "auto" and router.classifier is not None)
+    embedding = await cache.embed(messages) if needs_embedding else None
+
+    # 0. "auto": the router picks the cheap or the expensive model.
+    route: RouteDecision | None = router.route(messages, embedding) if requested == "auto" else None
+    model = models[route.model_alias if route else requested]
+
     # 1. Has this team asked a question with the same meaning recently?
-    lookup = await cache.lookup(x_team, model.alias, messages) if skip is None else None
+    lookup = await cache.lookup(x_team, model.alias, messages, embedding) if skip is None else None
     if lookup and lookup.match:
         hit = lookup.match
         await store.save(RequestRecord(
@@ -137,7 +166,9 @@ async def chat_completions(
             provider=model.provider, input_tokens=0, output_tokens=0, cost_usd=0.0,
             latency_ms=round((time.perf_counter() - started) * 1000),
             cache_hit=True, saved_usd=hit.cost_usd,  # we avoided paying for the answer again
+            requested_model=requested, route_p_easy=route.p_easy if route else None,
         ))
+        add_route_header(response, route)
         response.headers["X-Gateway-Cache"] = "HIT"
         response.headers["X-Gateway-Similarity"] = f"{hit.similarity:.3f}"
         response.headers["X-Gateway-Cost-USD"] = "0.00000000"
@@ -150,15 +181,22 @@ async def chat_completions(
     latency_ms = round((time.perf_counter() - started) * 1000)
 
     cost = cost_usd(model, result.input_tokens, result.output_tokens)
+    # When the router chose the cheap model, the saving is what the expensive
+    # model would have charged for the same tokens, minus what we paid.
+    routing_saving = 0.0
+    if route and model.alias != EXPENSIVE:
+        routing_saving = max(cost_usd(models[EXPENSIVE], result.input_tokens, result.output_tokens) - cost, 0.0)
     await store.save(RequestRecord(
         team=x_team, feature=x_feature, model_alias=model.alias, model_name=model.name,
         provider=model.provider, input_tokens=result.input_tokens, output_tokens=result.output_tokens,
-        cost_usd=cost, latency_ms=latency_ms,
+        cost_usd=cost, latency_ms=latency_ms, saved_usd=routing_saving,
+        requested_model=requested, route_p_easy=route.p_easy if route else None,
     ))
     if lookup:
         await cache.save(x_team, model.alias, messages, lookup.embedding, result.text, cost)
 
     # Extra headers tell the calling app what this request cost and which model answered.
+    add_route_header(response, route)
     response.headers["X-Gateway-Cache"] = "MISS" if skip is None else "SKIP"
     if skip:
         response.headers["X-Gateway-Cache-Reason"] = skip

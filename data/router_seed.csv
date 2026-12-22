@@ -1,0 +1,92 @@
+question,label,domain
+How do I reset my password?,easy,support
+What are your opening hours?,easy,support
+Do you ship internationally?,easy,support
+How can I contact customer support?,easy,support
+What payment methods do you accept?,easy,support
+How long does delivery take?,easy,support
+Can I change my delivery address?,easy,support
+Where can I download the invoice?,easy,support
+Is there a mobile app?,easy,support
+How do I cancel my subscription?,easy,support
+What is your return window?,easy,support
+Do you offer gift cards?,easy,support
+How do I update my email address?,easy,support
+Is cash on delivery available?,easy,support
+How many leave days do employees get?,easy,internal
+What is the Wi-Fi password policy?,easy,internal
+Who do I contact for IT support?,easy,internal
+When is payroll processed?,easy,internal
+How do I book a meeting room?,easy,internal
+What time does the office open?,easy,internal
+Where is the HR handbook?,easy,internal
+How do I apply for leave?,easy,internal
+What is the dress code?,easy,internal
+How do I request a new laptop?,easy,internal
+Is there a company holiday list?,easy,internal
+How do I reset my VPN password?,easy,internal
+What does HTTP status 404 mean?,easy,coding
+How do I install Python on Windows?,easy,coding
+What is the difference between a list and a tuple in Python?,easy,coding
+How do I check the Git version?,easy,coding
+What does the ls command do?,easy,coding
+How do I create a virtual environment in Python?,easy,coding
+What is JSON?,easy,coding
+How do I print to the console in Java?,easy,coding
+What port does PostgreSQL use by default?,easy,coding
+How do I exit Vim?,easy,coding
+What is an API key?,easy,coding
+How do I clone a GitHub repository?,easy,coding
+What does npm install do?,easy,coding
+How do I comment a line in Python?,easy,coding
+A customer was charged twice and the second charge went through a different gateway; how should we investigate and explain this to them?,hard,support
+"Compare our three subscription plans for a 40-person team that needs SSO and audit logs, and recommend one with reasons.",hard,support
+"Draft a careful reply to an angry customer whose order was lost twice, offering a fair resolution under our refund policy.",hard,support
+Analyze these five complaints and identify the common root cause in our delivery process.,hard,support
+"Explain why a payment might succeed at the bank but show as failed in our app, step by step.",hard,support
+Design an escalation process for support tickets that are unresolved after 48 hours.,hard,support
+"Evaluate whether we should extend the return window to 60 days, considering fraud risk and customer satisfaction.",hard,support
+Summarise the trade-offs between refunding immediately and waiting for the returned item to arrive.,hard,support
+Write a policy-compliant response for a customer requesting deletion of all their data under GDPR.,hard,support
+"Plan a migration of 10,000 customer accounts to the new billing system with minimal downtime.",hard,support
+Critique this support macro and rewrite it to be clearer and more empathetic for non-technical users.,hard,support
+Why does our churn spike in March every year? Suggest three hypotheses and how to test each.,hard,support
+Create a step by step troubleshooting guide for customers who cannot receive OTP messages.,hard,support
+Analyze our Q3 sales by region and explain what drove the decline in the north.,hard,internal
+"Design an onboarding plan for a new data team, covering the first 30, 60 and 90 days.",hard,internal
+"Compare renting versus buying laptops for 200 employees over three years, including tax effects.",hard,internal
+Draft a memo explaining the new hybrid work policy and the reasoning behind each rule.,hard,internal
+Evaluate the risks of moving our HR records to a new cloud provider.,hard,internal
+Propose a fair bonus structure that rewards both individual and team performance.,hard,internal
+Explain why our hiring funnel loses most candidates after the technical round and how to fix it.,hard,internal
+Plan the budget for next year's company offsite for 150 people with three venue options.,hard,internal
+Summarise the key differences between our old and new expense policies and what employees must change.,hard,internal
+Debug this Python error: Traceback (most recent call last): KeyError: 'user_id' in process_order when the cart is empty.,hard,coding
+"Refactor this function to remove duplicated code and make it testable:
+def total(items):
+    t = 0
+    for i in items:
+        t += i.price * i.qty
+    return t",hard,coding
+"Design a database schema for a library system with members, books, loans and fines.",hard,coding
+"Explain the time complexity of quicksort in the best, average and worst case and why they differ.",hard,coding
+"Implement an LRU cache in Java with O(1) get and put, and explain the data structures used.",hard,coding
+"Why does my React component re-render on every keystroke, and how can I optimize it?",hard,coding
+"Compare REST and GraphQL for a mobile app with slow networks, with trade-offs.",hard,coding
+"Write a SQL query to find the top three customers by revenue in each region:
+SELECT ...",hard,coding
+Our API latency doubled after the last deploy; how would you investigate step by step?,hard,coding
+Design a rate limiter for an API that allows 100 requests per minute per user across multiple servers.,hard,coding
+"Explain why this code has a race condition and fix it:
+import threading
+count = 0
+def inc():
+    global count
+    count += 1",hard,coding
+Optimize this query that scans 50 million rows to find recent orders by status.,hard,coding
+Implement binary search on a rotated sorted array and prove it runs in O(log n).,hard,coding
+"Evaluate whether we should split our monolith into microservices, given a team of six engineers.",hard,coding
+Architect a system that sends 1 million push notifications within five minutes.,hard,coding
+Analyze this stack trace and explain the root cause: Exception in thread main java.lang.NullPointerException at OrderService.java:42,hard,coding
+Plan the steps to migrate our app from Python 3.8 to 3.12 safely.,hard,coding
+Explain why floating point addition gives 0.30000000000000004 for 0.1 + 0.2 and how to handle money correctly.,hard,coding

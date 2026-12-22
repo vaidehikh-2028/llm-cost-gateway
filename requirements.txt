@@ -10,3 +10,5 @@ psycopg-pool
 pgvector
 numpy
 sentence-transformers
+scikit-learn
+joblib

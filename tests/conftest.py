@@ -15,7 +15,9 @@ os.environ.setdefault("DATABASE_URL", "postgresql://postgres:postgres@localhost:
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.embeddings import HashingEmbedder  # noqa: E402
-from app.main import app, get_embedder, get_llm_client  # noqa: E402
+from app.main import app, get_embedder, get_llm_client, get_router  # noqa: E402
+from app.router import Router  # noqa: E402
+from pathlib import Path  # noqa: E402
 from app.providers import ChatResult  # noqa: E402
 
 
@@ -42,6 +44,8 @@ def client(fake_llm):
     """A test client with the fake AI, a fake embedder and empty tables."""
     app.dependency_overrides[get_llm_client] = lambda: fake_llm
     app.dependency_overrides[get_embedder] = lambda: HashingEmbedder()
+    # Rules-only router by default, so a trained model file on disk never changes test results.
+    app.dependency_overrides[get_router] = lambda: Router(Path("no-such-file.joblib"), "hashing", 0.6)
     with TestClient(app) as test_client:  # `with` runs startup, which creates the table
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
             conn.execute("TRUNCATE requests, cache_entries")

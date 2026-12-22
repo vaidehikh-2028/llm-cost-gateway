@@ -34,11 +34,15 @@ class SemanticCache:
         self.threshold = threshold
         self.max_age_hours = max_age_hours
 
-    async def lookup(self, team: str, model_alias: str, messages: list[dict]) -> Lookup:
-        text = conversation_text(messages)
+    async def embed(self, messages: list[dict]) -> list[float]:
         # Embedding is number-crunching, so it runs in a worker thread and the
         # server keeps answering other requests meanwhile.
-        embedding = await asyncio.to_thread(self.embedder.embed, text)
+        return await asyncio.to_thread(self.embedder.embed, conversation_text(messages))
+
+    async def lookup(self, team: str, model_alias: str, messages: list[dict],
+                     embedding: list[float] | None = None) -> Lookup:
+        if embedding is None:
+            embedding = await self.embed(messages)
         nearest = await self.store.nearest_cached(team, model_alias, embedding, self.max_age_hours)
         if nearest and nearest.similarity >= self.threshold:
             await self.store.record_cache_hit(nearest.id)

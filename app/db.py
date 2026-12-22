@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 ALTER TABLE requests ADD COLUMN IF NOT EXISTS cache_hit BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE requests ADD COLUMN IF NOT EXISTS saved_usd NUMERIC(14, 8) NOT NULL DEFAULT 0;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS requested_model TEXT;  -- what the app asked for, e.g. "auto"
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS route_p_easy REAL;      -- the router's confidence, when it chose
 CREATE INDEX IF NOT EXISTS requests_team_time ON requests (team, created_at);
 
 CREATE TABLE IF NOT EXISTS cache_entries (
@@ -67,6 +69,8 @@ class RequestRecord:
     latency_ms: int
     cache_hit: bool = False
     saved_usd: float = 0.0
+    requested_model: str | None = None
+    route_p_easy: float | None = None
 
 
 @dataclass
@@ -107,10 +111,12 @@ class Store:
         async with self.pool.connection() as conn:
             await conn.execute(
                 """INSERT INTO requests (team, feature, model_alias, model_name, provider, input_tokens,
-                                         output_tokens, cost_usd, latency_ms, cache_hit, saved_usd)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                         output_tokens, cost_usd, latency_ms, cache_hit, saved_usd,
+                                         requested_model, route_p_easy)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (r.team, r.feature, r.model_alias, r.model_name, r.provider, r.input_tokens,
-                 r.output_tokens, r.cost_usd, r.latency_ms, r.cache_hit, r.saved_usd),
+                 r.output_tokens, r.cost_usd, r.latency_ms, r.cache_hit, r.saved_usd,
+                 r.requested_model, r.route_p_easy),
             )
 
     async def usage(self, days: int) -> dict:
