@@ -156,6 +156,56 @@ class Store:
             )).fetchall()
         return dict(rows)
 
+    # ---------- read-only queries used by the spending assistant ----------
+
+    GROUPINGS = {  # allowed group_by values -> SQL expression (never taken from user text)
+        "team": "team",
+        "model": "model_alias",
+        "feature": "COALESCE(feature, '(none)')",
+        "day": "to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD')",
+    }
+
+    async def spend_summary(self, days: int, group_by: str, team: str | None = None) -> list[dict]:
+        column = self.GROUPINGS[group_by]
+        query = f"""SELECT {column} AS {group_by}, COUNT(*) AS requests,
+                           COALESCE(SUM(cost_usd), 0)::float AS cost_usd,
+                           COALESCE(SUM(saved_usd), 0)::float AS saved_usd,
+                           COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens
+                    FROM requests
+                    WHERE created_at >= now() - make_interval(days => %s)
+                      AND (%s::text IS NULL OR team = %s)
+                    GROUP BY 1 ORDER BY {"1" if group_by == "day" else "cost_usd DESC"}"""
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            return await (await conn.execute(query, (days, team, team))).fetchall()
+
+    async def cache_stats(self, days: int, team: str | None = None) -> dict:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            return await (await conn.execute(
+                """SELECT COUNT(*) FILTER (WHERE cache_hit) AS hits,
+                          COUNT(*) AS requests,
+                          COALESCE(SUM(saved_usd) FILTER (WHERE cache_hit), 0)::float AS saved_by_cache_usd,
+                          COALESCE(SUM(saved_usd) FILTER (WHERE NOT cache_hit), 0)::float AS saved_by_routing_usd
+                   FROM requests
+                   WHERE created_at >= now() - make_interval(days => %s)
+                     AND (%s::text IS NULL OR team = %s)""",
+                (days, team, team),
+            )).fetchone()
+
+    async def costliest_requests(self, days: int, limit: int, team: str | None = None) -> list[dict]:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            return await (await conn.execute(
+                """SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS time_utc, team, feature,
+                          model_alias AS model, input_tokens, output_tokens, cost_usd::float AS cost_usd
+                   FROM requests
+                   WHERE created_at >= now() - make_interval(days => %s)
+                     AND (%s::text IS NULL OR team = %s)
+                   ORDER BY cost_usd DESC LIMIT %s""",
+                (days, team, team, limit),
+            )).fetchall()
+
     # ---------- semantic cache ----------
 
     async def nearest_cached(self, team: str, model_alias: str, embedding: list[float],

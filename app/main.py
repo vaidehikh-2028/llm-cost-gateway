@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
+from app.assistant import ask_assistant
 from app.budget import BudgetStatus, decide, load_budgets
 from app.cache import SemanticCache
 from app.cache_policy import skip_reason
@@ -36,7 +37,7 @@ async def lifespan(app: FastAPI):
     await store.close()
 
 
-app = FastAPI(title="LLM Cost Gateway", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="LLM Cost Gateway", version="0.7.0", lifespan=lifespan)
 app.mount("/metrics", make_asgi_app())  # Prometheus reads live numbers from here
 
 
@@ -242,6 +243,41 @@ async def chat_completions(
                    cost=cost, saved=routing_saving, saved_source="routing",
                    input_tokens=result.input_tokens, output_tokens=result.output_tokens)
     return openai_reply(model.name, result.text, result.input_tokens, result.output_tokens)
+
+
+class AssistantRequest(BaseModel):
+    question: str
+
+
+ASSISTANT_TEAM = "spend-assistant"  # the assistant's own AI calls are tracked like any other team's
+
+
+@app.post("/v1/assistant")
+async def assistant(
+    request: AssistantRequest,
+    llm: LLMClient = Depends(get_llm_client),
+    store: Store = Depends(get_store),
+) -> dict:
+    """Ask a question about AI spending in plain English, e.g. "Which team spent most this week?"."""
+    if not request.question.strip():
+        raise HTTPException(status_code=400, detail="Ask a question.")
+    model = get_models()[EXPENSIVE]  # tool use needs the stronger model
+    started = time.perf_counter()
+    try:
+        result = await ask_assistant(llm, model, store, load_budgets(get_settings().budgets_file), request.question)
+    except Exception as error:
+        ERRORS.labels(model=model.alias, error=type(error).__name__).inc()
+        raise HTTPException(status_code=502, detail=f"AI provider error from {model.provider}: {type(error).__name__}")
+
+    cost = cost_usd(model, result.input_tokens, result.output_tokens)
+    await store.save(RequestRecord(
+        team=ASSISTANT_TEAM, feature="assistant", model_alias=model.alias, model_name=model.name,
+        provider=model.provider, input_tokens=result.input_tokens, output_tokens=result.output_tokens,
+        cost_usd=cost, latency_ms=round((time.perf_counter() - started) * 1000), requested_model=model.alias,
+    ))
+    record_request(ASSISTANT_TEAM, model.alias, "skip", time.perf_counter() - started, cost=cost, saved=0.0,
+                   saved_source=None, input_tokens=result.input_tokens, output_tokens=result.output_tokens)
+    return {"answer": result.answer, "tools_used": result.steps, "cost_usd": round(cost, 8)}
 
 
 @app.get("/v1/budgets")
