@@ -18,6 +18,7 @@ class Settings(BaseSettings):
 
     groq_api_key: str = ""
     gemini_api_key: str = ""
+    database_url: str = "postgresql://postgres:postgres@localhost:5432/gateway"
     models_file: Path = Path("config/models.yaml")
     default_model: str = "large"
 

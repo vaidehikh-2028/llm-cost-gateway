@@ -5,3 +5,5 @@ pydantic-settings
 pyyaml
 pytest
 httpx
+psycopg[binary]
+psycopg-pool
