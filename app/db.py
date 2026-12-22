@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS cache_entries (
     last_hit_at   TIMESTAMPTZ
 );
 -- HNSW: a pgvector index that finds the nearest vectors without comparing against every row.
+ALTER TABLE cache_entries ADD COLUMN IF NOT EXISTS team TEXT NOT NULL DEFAULT 'unknown';
 CREATE INDEX IF NOT EXISTS cache_entries_embedding
     ON cache_entries USING hnsw (embedding vector_cosine_ops);
 """
@@ -132,30 +133,34 @@ class Store:
 
     # ---------- semantic cache ----------
 
-    async def nearest_cached(self, model_alias: str, embedding: list[float], max_age_hours: int) -> CacheMatch | None:
+    async def nearest_cached(self, team: str, model_alias: str, embedding: list[float],
+                             max_age_hours: int) -> CacheMatch | None:
         """The saved answer whose question is closest in meaning, if any.
 
         `<=>` is pgvector's cosine distance (0 = same direction), so
-        similarity = 1 - distance. Only fresh entries for the same model count.
+        similarity = 1 - distance. Only fresh entries from the same team and
+        for the same model count: one team never sees another team's answers.
         """
         vector = np.array(embedding, dtype=np.float32)
         async with self.pool.connection() as conn:
             row = await (await conn.execute(
                 """SELECT id, prompt, response, cost_usd::float, 1 - (embedding <=> %s) AS similarity
                    FROM cache_entries
-                   WHERE model_alias = %s AND created_at >= now() - make_interval(hours => %s)
+                   WHERE team = %s AND model_alias = %s
+                     AND created_at >= now() - make_interval(hours => %s)
                    ORDER BY embedding <=> %s
                    LIMIT 1""",
-                (vector, model_alias, max_age_hours, vector),
+                (vector, team, model_alias, max_age_hours, vector),
             )).fetchone()
         return CacheMatch(*row) if row else None
 
-    async def add_to_cache(self, model_alias: str, prompt: str, embedding: list[float], response: str, cost: float) -> None:
+    async def add_to_cache(self, team: str, model_alias: str, prompt: str, embedding: list[float],
+                           response: str, cost: float) -> None:
         async with self.pool.connection() as conn:
             await conn.execute(
-                """INSERT INTO cache_entries (model_alias, prompt, embedding, response, cost_usd)
-                   VALUES (%s, %s, %s, %s, %s)""",
-                (model_alias, prompt, np.array(embedding, dtype=np.float32), response, cost),
+                """INSERT INTO cache_entries (team, model_alias, prompt, embedding, response, cost_usd)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                (team, model_alias, prompt, np.array(embedding, dtype=np.float32), response, cost),
             )
 
     async def record_cache_hit(self, entry_id: int) -> None:

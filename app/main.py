@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from app.cache import SemanticCache
+from app.cache_policy import skip_reason
 from app.config import get_models, get_settings
 from app.db import RequestRecord, Store
 from app.embeddings import Embedder, SentenceTransformerEmbedder
@@ -117,11 +118,18 @@ async def chat_completions(
         raise HTTPException(status_code=400, detail=f"Unknown model '{alias}'. Choose one of: {sorted(models)}")
     model = models[alias]
     messages = [m.model_dump() for m in request.messages]
-    use_cache = get_settings().cache_enabled and (x_cache or "").lower() != "skip"
     started = time.perf_counter()
 
-    # 1. Has a question with the same meaning been answered recently?
-    lookup = await cache.lookup(model.alias, messages) if use_cache else None
+    # Is it safe to use the cache for this request? (None means yes.)
+    if not get_settings().cache_enabled:
+        skip = "disabled"
+    elif (x_cache or "").lower() == "skip":
+        skip = "requested"  # the app asked for a fresh answer
+    else:
+        skip = skip_reason(messages, request.temperature)  # personal, live or creative
+
+    # 1. Has this team asked a question with the same meaning recently?
+    lookup = await cache.lookup(x_team, model.alias, messages) if skip is None else None
     if lookup and lookup.match:
         hit = lookup.match
         await store.save(RequestRecord(
@@ -148,10 +156,12 @@ async def chat_completions(
         cost_usd=cost, latency_ms=latency_ms,
     ))
     if lookup:
-        await cache.save(model.alias, messages, lookup.embedding, result.text, cost)
+        await cache.save(x_team, model.alias, messages, lookup.embedding, result.text, cost)
 
     # Extra headers tell the calling app what this request cost and which model answered.
-    response.headers["X-Gateway-Cache"] = "MISS" if use_cache else "SKIP"
+    response.headers["X-Gateway-Cache"] = "MISS" if skip is None else "SKIP"
+    if skip:
+        response.headers["X-Gateway-Cache-Reason"] = skip
     response.headers["X-Gateway-Cost-USD"] = f"{cost:.8f}"
     response.headers["X-Gateway-Model"] = model.name
     return openai_reply(model.name, result.text, result.input_tokens, result.output_tokens)

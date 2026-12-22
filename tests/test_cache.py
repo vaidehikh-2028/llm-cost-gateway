@@ -52,7 +52,7 @@ def test_cache_hit_is_free_and_counts_as_savings(client):
 def test_similar_question_above_threshold_hits(client, monkeypatch):
     monkeypatch.setattr(get_settings(), "cache_similarity_threshold", 0.85)
     ask(client, "what are your opening hours")
-    response = ask(client, "what are your opening hours today")
+    response = ask(client, "what are your opening hours please")
     assert response.headers["X-Gateway-Cache"] == "HIT"
     assert 0.85 <= float(response.headers["X-Gateway-Similarity"]) < 1.0
 
