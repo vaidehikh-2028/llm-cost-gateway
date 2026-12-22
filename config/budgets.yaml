@@ -1,0 +1,25 @@
+# Monthly AI budgets per team, in US dollars. Spending resets on the 1st of
+# each month (UTC).
+#
+# on_exceed decides what happens once a team has spent its whole budget:
+#   downgrade: keep working, but every request uses the cheap model
+#   block:     refuse new AI calls until next month (saved cache answers still work)
+#
+# warn_at: share of the budget at which replies start carrying a warning.
+
+warn_at: 0.8
+
+default:            # any team not listed below
+  monthly_usd: 2.00
+  on_exceed: downgrade
+
+teams:
+  support:
+    monthly_usd: 5.00
+    on_exceed: downgrade   # customers must always get an answer
+  internal:
+    monthly_usd: 3.00
+    on_exceed: downgrade
+  coding:
+    monthly_usd: 10.00
+    on_exceed: block       # developers can wait or ask for more budget

@@ -14,15 +14,16 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
+from app.budget import BudgetStatus, decide, load_budgets
 from app.cache import SemanticCache
 from app.cache_policy import skip_reason
 from app.config import get_models, get_settings
 from app.db import RequestRecord, Store
 from app.embeddings import Embedder, SentenceTransformerEmbedder
-from app.metrics import ERRORS, ROUTES, record_request
+from app.metrics import BUDGET_ACTIONS, BUDGET_USED, ERRORS, ROUTES, record_request
 from app.pricing import cost_usd
 from app.providers import LLMClient
-from app.router import EXPENSIVE, RouteDecision, Router
+from app.router import CHEAP, EXPENSIVE, RouteDecision, Router
 
 
 @asynccontextmanager
@@ -35,7 +36,7 @@ async def lifespan(app: FastAPI):
     await store.close()
 
 
-app = FastAPI(title="LLM Cost Gateway", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="LLM Cost Gateway", version="0.6.0", lifespan=lifespan)
 app.mount("/metrics", make_asgi_app())  # Prometheus reads live numbers from here
 
 
@@ -112,6 +113,12 @@ def openai_reply(model_name: str, text: str, input_tokens: int, output_tokens: i
     }
 
 
+def add_budget_headers(response: Response, budget: BudgetStatus) -> None:
+    response.headers["X-Gateway-Budget-Remaining-USD"] = f"{budget.remaining_usd:.8f}"
+    if budget.action == "warn":
+        response.headers["X-Gateway-Budget-Warning"] = f"{budget.used_ratio:.0%} of monthly budget used"
+
+
 def add_route_header(response: Response, route: RouteDecision | None) -> None:
     """Explains the router's choice, e.g. "small; p_easy=0.83; method=model"."""
     if route:
@@ -182,7 +189,23 @@ async def chat_completions(
                        saved=hit.cost_usd, saved_source="cache", input_tokens=0, output_tokens=0)
         return openai_reply(model.name, hit.response, 0, 0)
 
-    # 2. No match: ask the AI, record the cost, and remember the answer.
+    # 2. No free answer, so this call will cost money: check the team's budget first.
+    budget = decide(x_team, await store.month_spend(x_team), load_budgets(get_settings().budgets_file))
+    BUDGET_USED.labels(team=x_team).set(budget.used_ratio)
+    add_budget_headers(response, budget)
+    if budget.action != "allow":
+        BUDGET_ACTIONS.labels(team=x_team, action=budget.action).inc()
+    if budget.action == "block":
+        raise HTTPException(
+            status_code=429,  # "too many requests": the standard code for hitting a usage limit
+            detail=f"Team '{x_team}' has used its ${budget.limit_usd:.2f} monthly AI budget. Ask an admin to raise it.",
+            headers={"X-Gateway-Budget-Remaining-USD": "0.00000000"},
+        )
+    if budget.action == "downgrade" and model.alias != CHEAP:
+        model = models[CHEAP]  # over budget: keep answering, but with the cheap model
+        response.headers["X-Gateway-Budget-Downgraded"] = "true"
+
+    # 3. Ask the AI, record the cost, and remember the answer.
     options = {k: v for k, v in {"temperature": request.temperature, "max_tokens": request.max_tokens}.items() if v is not None}
     try:
         result = await llm.chat(model, messages, **options)
@@ -219,6 +242,23 @@ async def chat_completions(
                    cost=cost, saved=routing_saving, saved_source="routing",
                    input_tokens=result.input_tokens, output_tokens=result.output_tokens)
     return openai_reply(model.name, result.text, result.input_tokens, result.output_tokens)
+
+
+@app.get("/v1/budgets")
+async def budgets(store: Store = Depends(get_store)) -> dict:
+    """Every team's budget for this month: limit, spent, remaining and status."""
+    config = load_budgets(get_settings().budgets_file)
+    spent = await store.month_spend_by_team()
+    teams = sorted(set(config.teams) | set(spent))
+    rows = []
+    for team in teams:
+        status = decide(team, spent.get(team, 0.0), config)
+        rows.append({
+            "team": team, "limit_usd": status.limit_usd, "spent_usd": round(status.spent_usd, 8),
+            "remaining_usd": round(status.remaining_usd, 8), "used_percent": round(status.used_ratio * 100, 1),
+            "status": status.action, "on_exceed": status.on_exceed,
+        })
+    return {"warn_at_percent": config.warn_at * 100, "teams": rows}
 
 
 @app.get("/v1/usage")

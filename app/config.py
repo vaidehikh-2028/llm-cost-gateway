@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     database_url: str = "postgresql://postgres:postgres@localhost:5432/gateway"
     models_file: Path = Path("config/models.yaml")
+    budgets_file: Path = Path("config/budgets.yaml")
     default_model: str = "large"
 
     # Semantic cache

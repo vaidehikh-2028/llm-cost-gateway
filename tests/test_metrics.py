@@ -109,14 +109,15 @@ def used_metric_names(text):
 def test_every_dashboard_query_uses_a_real_metric():
     dashboard = json.loads((ROOT / "monitoring/grafana/dashboards/llm-cost-gateway.json").read_text())
     queries = [t["expr"] for p in dashboard["panels"] for t in p["targets"]]
-    assert len(dashboard["panels"]) == 10
+    assert len(dashboard["panels"]) == 11
     assert used_metric_names(" ".join(queries)) <= defined_metric_names()
     assert all(p["datasource"]["uid"] == "prometheus" for p in dashboard["panels"])
 
 
 def test_every_alert_uses_a_real_metric():
     rules = yaml.safe_load((ROOT / "monitoring/prometheus/alerts.yml").read_text())["groups"][0]["rules"]
-    assert {r["alert"] for r in rules} == {"HighAISpend", "TeamSpendSpike", "LowCacheHitRate", "ProviderErrors", "SlowResponses"}
+    assert {r["alert"] for r in rules} == {"HighAISpend", "TeamSpendSpike", "LowCacheHitRate", "ProviderErrors", "SlowResponses",
+                                        "BudgetNearlyUsed", "BudgetBlockingRequests"}
     assert used_metric_names(" ".join(r["expr"] for r in rules)) <= defined_metric_names()
     assert all(r["expr"].count("(") == r["expr"].count(")") for r in rules)  # brackets balanced
 

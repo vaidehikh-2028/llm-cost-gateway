@@ -137,6 +137,25 @@ class Store:
                 (days,))).fetchall()
         return {"days": days, "total": overall, "by_team": by_team, "by_model": by_model}
 
+    async def month_spend(self, team: str) -> float:
+        """What a team has spent since the 1st of this month (UTC)."""
+        async with self.pool.connection() as conn:
+            row = await (await conn.execute(
+                """SELECT COALESCE(SUM(cost_usd), 0)::float FROM requests
+                   WHERE team = %s AND created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'""",
+                (team,),
+            )).fetchone()
+        return row[0]
+
+    async def month_spend_by_team(self) -> dict[str, float]:
+        async with self.pool.connection() as conn:
+            rows = await (await conn.execute(
+                """SELECT team, COALESCE(SUM(cost_usd), 0)::float FROM requests
+                   WHERE created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+                   GROUP BY team""",
+            )).fetchall()
+        return dict(rows)
+
     # ---------- semantic cache ----------
 
     async def nearest_cached(self, team: str, model_alias: str, embedding: list[float],
