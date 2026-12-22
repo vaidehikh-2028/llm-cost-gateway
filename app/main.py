@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
 from app.cache import SemanticCache
@@ -18,6 +19,7 @@ from app.cache_policy import skip_reason
 from app.config import get_models, get_settings
 from app.db import RequestRecord, Store
 from app.embeddings import Embedder, SentenceTransformerEmbedder
+from app.metrics import ERRORS, ROUTES, record_request
 from app.pricing import cost_usd
 from app.providers import LLMClient
 from app.router import EXPENSIVE, RouteDecision, Router
@@ -33,7 +35,8 @@ async def lifespan(app: FastAPI):
     await store.close()
 
 
-app = FastAPI(title="LLM Cost Gateway", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="LLM Cost Gateway", version="0.5.0", lifespan=lifespan)
+app.mount("/metrics", make_asgi_app())  # Prometheus reads live numbers from here
 
 
 class Message(BaseModel):
@@ -156,6 +159,8 @@ async def chat_completions(
     # 0. "auto": the router picks the cheap or the expensive model.
     route: RouteDecision | None = router.route(messages, embedding) if requested == "auto" else None
     model = models[route.model_alias if route else requested]
+    if route:
+        ROUTES.labels(model=route.model_alias, method=route.method).inc()
 
     # 1. Has this team asked a question with the same meaning recently?
     lookup = await cache.lookup(x_team, model.alias, messages, embedding) if skip is None else None
@@ -173,11 +178,19 @@ async def chat_completions(
         response.headers["X-Gateway-Similarity"] = f"{hit.similarity:.3f}"
         response.headers["X-Gateway-Cost-USD"] = "0.00000000"
         response.headers["X-Gateway-Model"] = model.name
+        record_request(x_team, model.alias, "hit", time.perf_counter() - started, cost=0.0,
+                       saved=hit.cost_usd, saved_source="cache", input_tokens=0, output_tokens=0)
         return openai_reply(model.name, hit.response, 0, 0)
 
     # 2. No match: ask the AI, record the cost, and remember the answer.
     options = {k: v for k, v in {"temperature": request.temperature, "max_tokens": request.max_tokens}.items() if v is not None}
-    result = await llm.chat(model, messages, **options)
+    try:
+        result = await llm.chat(model, messages, **options)
+    except Exception as error:
+        # The provider failed (down, rate limit, bad key...). Count it so alerts
+        # can fire, and give the app a clear "bad gateway" error instead of a crash.
+        ERRORS.labels(model=model.alias, error=type(error).__name__).inc()
+        raise HTTPException(status_code=502, detail=f"AI provider error from {model.provider}: {type(error).__name__}")
     latency_ms = round((time.perf_counter() - started) * 1000)
 
     cost = cost_usd(model, result.input_tokens, result.output_tokens)
@@ -202,6 +215,9 @@ async def chat_completions(
         response.headers["X-Gateway-Cache-Reason"] = skip
     response.headers["X-Gateway-Cost-USD"] = f"{cost:.8f}"
     response.headers["X-Gateway-Model"] = model.name
+    record_request(x_team, model.alias, "miss" if skip is None else "skip", time.perf_counter() - started,
+                   cost=cost, saved=routing_saving, saved_source="routing",
+                   input_tokens=result.input_tokens, output_tokens=result.output_tokens)
     return openai_reply(model.name, result.text, result.input_tokens, result.output_tokens)
 
 

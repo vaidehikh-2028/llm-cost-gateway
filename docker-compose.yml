@@ -1,4 +1,5 @@
-# Starts the gateway and its database with one command: docker compose up
+# Starts the gateway, its database and the monitoring stack with one command: docker compose up
+# Gateway http://localhost:8000/docs | Prometheus http://localhost:9090 | Grafana http://localhost:3000
 services:
   postgres:
     image: pgvector/pgvector:pg16   # PostgreSQL with the pgvector extension (used from Feature 3)
@@ -22,6 +23,26 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["9090:9090"]
+    depends_on: [gateway]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"      # open the dashboard without logging in (local demo only)
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/llm-cost-gateway.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
 
 volumes:
   pgdata:

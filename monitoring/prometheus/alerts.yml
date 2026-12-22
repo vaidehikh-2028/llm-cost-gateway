@@ -1,0 +1,54 @@
+# Alert rules: Prometheus checks these continuously. An alert "fires" when its
+# condition has been true for the whole `for` period, so brief blips are ignored.
+# See firing alerts at http://localhost:9090/alerts (and in Grafana).
+groups:
+  - name: llm-cost-gateway
+    rules:
+      - alert: HighAISpend
+        # Dollars per hour over the last 15 minutes, across all teams.
+        expr: sum(rate(gateway_cost_usd_total[15m])) * 3600 > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "AI spend is above $1/hour"
+          description: "Current rate: ${{ $value | printf \"%.2f\" }} per hour."
+
+      - alert: TeamSpendSpike
+        # A team spending 3x faster now than its average over the last 6 hours.
+        expr: |
+          sum by (team) (rate(gateway_cost_usd_total[15m]))
+            > 3 * sum by (team) (rate(gateway_cost_usd_total[6h]))
+          and sum by (team) (rate(gateway_cost_usd_total[15m])) * 3600 > 0.05
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Team {{ $labels.team }} is spending 3x its usual rate"
+
+      - alert: LowCacheHitRate
+        # Under 10% of cacheable questions answered from the cache, with real traffic.
+        expr: |
+          sum(rate(gateway_requests_total{cache="hit"}[30m]))
+            / sum(rate(gateway_requests_total{cache=~"hit|miss"}[30m])) < 0.10
+          and sum(rate(gateway_requests_total[30m])) * 60 > 1
+        for: 30m
+        labels: {severity: info}
+        annotations:
+          summary: "Cache hit rate is below 10%"
+
+      - alert: ProviderErrors
+        # More than 5% of AI calls failing.
+        expr: |
+          sum(rate(gateway_provider_errors_total[5m]))
+            / (sum(rate(gateway_requests_total[5m])) + sum(rate(gateway_provider_errors_total[5m]))) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Over 5% of AI provider calls are failing"
+
+      - alert: SlowResponses
+        # 95% of requests should finish within 5 seconds.
+        expr: histogram_quantile(0.95, sum by (le) (rate(gateway_request_duration_seconds_bucket[10m]))) > 5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "95th percentile response time is above 5 seconds"

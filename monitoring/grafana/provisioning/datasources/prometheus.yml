@@ -1,0 +1,9 @@
+# Tells Grafana where Prometheus is, so the dashboard works with no clicking.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true

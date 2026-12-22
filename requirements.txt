@@ -12,3 +12,4 @@ numpy
 sentence-transformers
 scikit-learn
 joblib
+prometheus-client
