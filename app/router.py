@@ -20,7 +20,7 @@ import joblib
 import numpy as np
 
 CHEAP, EXPENSIVE = "small", "large"
-FEATURE_VERSION = 1  # bump when features() changes, so old model files are not misused
+FEATURE_VERSION = 2  # 2: trained on "user: <question>" text, matching what the gateway embeds
 
 # Signs that a question needs real reasoning, not a quick lookup.
 HARD_WORDS = re.compile(

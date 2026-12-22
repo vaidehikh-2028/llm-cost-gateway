@@ -117,13 +117,15 @@ class AssistantResult:
     output_tokens: int = 0
 
 
-async def ask_assistant(llm, model: ModelInfo, store: Store, budgets: BudgetConfig, question: str) -> AssistantResult:
+async def ask_assistant(llm, model: ModelInfo, store: Store, budgets: BudgetConfig, question: str,
+                        result: AssistantResult | None = None) -> AssistantResult:
+    """Pass in `result` to keep the token counts even if a later step fails."""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     messages: list[dict] = [
         {"role": "system", "content": SYSTEM_PROMPT.format(today=today)},
         {"role": "user", "content": question},
     ]
-    result = AssistantResult(answer="")
+    result = result if result is not None else AssistantResult(answer="")
 
     for _ in range(MAX_STEPS):
         reply = await llm.chat_with_tools(model, messages, TOOLS)

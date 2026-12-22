@@ -20,6 +20,8 @@ import argparse
 import asyncio
 import csv
 import sys
+
+import openai
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -39,8 +41,10 @@ async def with_retries(make_call, attempts: int = 5):
         try:
             return await make_call()
         except Exception as error:  # rate limits and brief network errors
-            if attempt == attempts - 1:
-                raise
+            permanent = (isinstance(error, openai.APIStatusError)
+                         and error.status_code < 500 and error.status_code != 429)
+            if permanent or attempt == attempts - 1:
+                raise  # a bad key or bad request will not fix itself: fail now instead of waiting
             wait = 2 ** attempt * 2
             print(f"  retrying in {wait}s after: {type(error).__name__}", file=sys.stderr)
             await asyncio.sleep(wait)
@@ -98,7 +102,12 @@ async def run(llm, source: Path, out: Path, judge_alias: str = "large", pass_mar
 
         async def worker(index: int, question: str, domain: str) -> None:
             async with limit:
-                row = await label_one(llm, question, domain, judge_alias, pass_mark)
+                try:
+                    row = await label_one(llm, question, domain, judge_alias, pass_mark)
+                except Exception as error:
+                    # One question failing must not stop the others; rerun later to retry it.
+                    print(f"  failed, skipped ({type(error).__name__}): {question[:60]!r}", file=sys.stderr)
+                    return
             if row:
                 writer.writerow(row)
                 f.flush()  # saved immediately, so stopping halfway loses nothing

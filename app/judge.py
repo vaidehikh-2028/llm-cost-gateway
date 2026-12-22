@@ -49,8 +49,11 @@ def parse_verdict(text: str) -> Verdict | None:
         return None
     try:
         data = json.loads(match.group(0))
-        score = int(data["score"])
-    except (ValueError, KeyError, TypeError):
+        raw = data["score"]
+        if isinstance(raw, bool) or float(raw) != int(float(raw)):
+            return None  # true/false or 7.5 is not a valid score: retry rather than guess
+        score = int(float(raw))
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
     if not 1 <= score <= 10:
         return None

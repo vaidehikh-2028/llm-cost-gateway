@@ -21,6 +21,7 @@ from sklearn.metrics import classification_report
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.embeddings import HashingEmbedder, SentenceTransformerEmbedder  # noqa: E402
+from app.cache import conversation_text  # noqa: E402
 from app.router import FEATURE_VERSION, features  # noqa: E402
 
 
@@ -31,7 +32,13 @@ def load(path: Path) -> tuple[list[str], list[str]]:
 
 
 def train(questions: list[str], labels: list[str], embedder, embedder_name: str, out: Path) -> dict:
-    x = np.stack([features([{"role": "user", "content": q}], embedder.embed(q)) for q in questions])
+    for label in ("easy", "hard"):
+        if labels.count(label) < 5:
+            raise SystemExit(f"Need at least 5 '{label}' examples for 5-fold cross-validation, got {labels.count(label)}.")
+    # Embed the same text the gateway embeds at request time ("user: <question>"),
+    # so the classifier sees the same kind of numbers in training and in use.
+    conversations = [[{"role": "user", "content": q}] for q in questions]
+    x = np.stack([features(m, embedder.embed(conversation_text(m))) for m in conversations])
     y = np.array(labels)
     classifier = LogisticRegression(max_iter=2000, class_weight="balanced")
 

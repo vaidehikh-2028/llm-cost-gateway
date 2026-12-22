@@ -5,6 +5,7 @@ and the gateway forwards them to the chosen AI model, then records what each
 request cost.
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -16,7 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from prometheus_client import make_asgi_app
 from pydantic import BaseModel, Field
 
-from app.assistant import ask_assistant
+from app.assistant import AssistantResult, ask_assistant
 from app.budget import BudgetStatus, decide, load_budgets
 from app.cache import SemanticCache
 from app.cache_policy import skip_reason
@@ -39,8 +40,41 @@ async def lifespan(app: FastAPI):
     store = Store(get_settings().database_url)
     await store.open()
     app.state.store = store
+    housekeeping = asyncio.create_task(housekeeping_loop(store))
     yield
+    housekeeping.cancel()
     await store.close()
+
+
+HOUSEKEEPING_SECONDS = 60
+_budget_teams: set[str] = set()  # every team whose budget gauge has been shown
+
+
+async def refresh_budget_gauges(store: Store) -> None:
+    """Recompute every team's budget gauge from the database.
+
+    The gauge is otherwise only updated when a team makes a paid request, so a
+    team that goes quiet (or a new month starting) would leave an old value
+    showing, and the BudgetNearlyUsed alert would keep firing.
+    """
+    config = load_budgets(get_settings().budgets_file)
+    spent = await store.month_spend_by_team()
+    _budget_teams.update(config.teams, spent)
+    for team in _budget_teams:
+        BUDGET_USED.labels(team=team).set(decide(team, spent.get(team, 0.0), config).used_ratio)
+
+
+async def housekeeping_loop(store: Store) -> None:
+    """Small jobs every minute: fresh budget gauges, and expired cache entries removed."""
+    while True:
+        try:
+            await refresh_budget_gauges(store)
+            await store.delete_expired_cache(get_settings().cache_max_age_hours)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("housekeeping failed; will retry")
+        await asyncio.sleep(HOUSEKEEPING_SECONDS)
 
 
 app = FastAPI(title="LLM Cost Gateway", version="0.7.1", lifespan=lifespan)
@@ -57,8 +91,8 @@ class ChatRequest(BaseModel):
 
     model: str | None = None  # an alias from config/models.yaml; empty means the default
     messages: list[Message] = Field(min_length=1)
-    temperature: float | None = None
-    max_tokens: int | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)  # the range providers accept
+    max_tokens: int | None = Field(default=None, ge=1)
 
 
 _client: LLMClient | None = None
@@ -143,7 +177,7 @@ async def chat_completions(
     request: ChatRequest,
     response: Response,
     x_team: str = Header(default="unknown"),  # which team is calling, sent as the X-Team header
-    x_feature: str | None = Header(default=None),  # optional: which product feature, as X-Feature
+    x_feature: str | None = Header(default=None, max_length=100),  # optional: which product feature, as X-Feature
     x_cache: str | None = Header(default=None),  # "skip" to force a fresh answer
     llm: LLMClient = Depends(get_llm_client),
     store: Store = Depends(get_store),
@@ -210,6 +244,7 @@ async def chat_completions(
     # 2. No free answer, so this call will cost money: check the team's budget first.
     budget = decide(x_team, await store.month_spend(x_team), load_budgets(get_settings().budgets_file))
     BUDGET_USED.labels(team=x_team).set(budget.used_ratio)
+    _budget_teams.add(x_team)
     add_budget_headers(response, budget)
     if budget.action != "allow":
         BUDGET_ACTIONS.labels(team=x_team, action=budget.action).inc()
@@ -263,7 +298,7 @@ async def chat_completions(
 
 
 class AssistantRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=2000)  # long questions cost more on every step of the agent
 
 
 ASSISTANT_TEAM = "spend-assistant"  # the assistant's own AI calls are tracked like any other team's
@@ -287,13 +322,22 @@ async def assistant(
         raise HTTPException(status_code=429,
                             detail=f"The spending assistant has used its ${budget.limit_usd:.2f} monthly budget.")
     started = time.perf_counter()
+    result = AssistantResult(answer="")  # filled in step by step, so a failure still knows what was spent
     try:
-        result = await ask_assistant(llm, model, store, budgets_config, request.question)
+        await ask_assistant(llm, model, store, budgets_config, request.question, result)
     except Exception as error:
         ERRORS.labels(model=model.alias, error=type(error).__name__).inc()
+        await record_assistant_cost(store, model, result, started)  # steps that succeeded were still paid for
         raise HTTPException(status_code=502, detail=f"AI provider error from {model.provider}: {type(error).__name__}")
 
+    cost = await record_assistant_cost(store, model, result, started)
+    return {"answer": result.answer, "tools_used": result.steps, "cost_usd": round(cost, 8)}
+
+
+async def record_assistant_cost(store: Store, model, result: AssistantResult, started: float) -> float:
     cost = cost_usd(model, result.input_tokens, result.output_tokens)
+    if not (result.input_tokens or result.output_tokens):
+        return cost  # nothing was paid for
     await store.save(RequestRecord(
         team=ASSISTANT_TEAM, feature="assistant", model_alias=model.alias, model_name=model.name,
         provider=model.provider, input_tokens=result.input_tokens, output_tokens=result.output_tokens,
@@ -301,7 +345,7 @@ async def assistant(
     ))
     record_request(ASSISTANT_TEAM, model.alias, "skip", time.perf_counter() - started, cost=cost, saved=0.0,
                    saved_source=None, input_tokens=result.input_tokens, output_tokens=result.output_tokens)
-    return {"answer": result.answer, "tools_used": result.steps, "cost_usd": round(cost, 8)}
+    return cost
 
 
 @app.get("/v1/budgets")

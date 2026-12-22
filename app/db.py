@@ -238,6 +238,13 @@ class Store:
                 (team, model_alias, prompt, np.array(embedding, dtype=np.float32), response, cost),
             )
 
+    async def delete_expired_cache(self, max_age_hours: int) -> int:
+        """Remove answers too old to be reused, so the table and its index stay small."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "DELETE FROM cache_entries WHERE created_at < now() - make_interval(hours => %s)", (max_age_hours,))
+            return cur.rowcount
+
     async def record_cache_hit(self, entry_id: int) -> None:
         async with self.pool.connection() as conn:
             await conn.execute("UPDATE cache_entries SET hits = hits + 1, last_hit_at = now() WHERE id = %s", (entry_id,))

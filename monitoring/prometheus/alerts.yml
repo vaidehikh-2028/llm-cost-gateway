@@ -26,8 +26,10 @@ groups:
 
       - alert: LowCacheHitRate
         # Under 10% of cacheable questions answered from the cache, with real traffic.
+        # `or vector(0)`: before the first hit there is no "hit" series at all, and
+        # without it the rule would never fire in exactly the 0% case.
         expr: |
-          sum(rate(gateway_requests_total{cache="hit"}[30m]))
+          (sum(rate(gateway_requests_total{cache="hit"}[30m])) or vector(0))
             / sum(rate(gateway_requests_total{cache=~"hit|miss"}[30m])) < 0.10
           and sum(rate(gateway_requests_total[30m])) * 60 > 1
         for: 30m
@@ -36,10 +38,11 @@ groups:
           summary: "Cache hit rate is below 10%"
 
       - alert: ProviderErrors
-        # More than 5% of AI calls failing.
+        # More than 5% of AI calls failing. `or vector(0)`: if EVERY call fails there are
+        # no successful-request series, and without it the rule would stay silent.
         expr: |
           sum(rate(gateway_provider_errors_total[5m]))
-            / (sum(rate(gateway_requests_total[5m])) + sum(rate(gateway_provider_errors_total[5m]))) > 0.05
+            / ((sum(rate(gateway_requests_total[5m])) or vector(0)) + sum(rate(gateway_provider_errors_total[5m]))) > 0.05
         for: 5m
         labels: {severity: critical}
         annotations:

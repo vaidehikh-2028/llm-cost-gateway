@@ -139,7 +139,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(gateway_saved_usd_total[$__range])) / (sum(increase(gateway_saved_usd_total[$__range])) + sum(increase(gateway_cost_usd_total[$__range])))",
+          "expr": "(sum(increase(gateway_saved_usd_total[$__range])) or vector(0)) / ((sum(increase(gateway_saved_usd_total[$__range])) or vector(0)) + sum(increase(gateway_cost_usd_total[$__range])))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -201,7 +201,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(gateway_requests_total{cache=\"hit\"}[$__range])) / sum(increase(gateway_requests_total{cache=~\"hit|miss\"}[$__range]))",
+          "expr": "(sum(increase(gateway_requests_total{cache=\"hit\"}[$__range])) or vector(0)) / sum(increase(gateway_requests_total{cache=~\"hit|miss\"}[$__range]))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
