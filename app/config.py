@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     models_file: Path = Path("config/models.yaml")
     default_model: str = "large"
 
+    # Semantic cache
+    cache_enabled: bool = True
+    cache_similarity_threshold: float = 0.92  # how alike two questions must be to share an answer (0 to 1)
+    cache_max_age_hours: int = 24  # older answers are not reused, so stale information expires
+
 
 class ModelInfo(BaseModel):
     """One entry from config/models.yaml."""

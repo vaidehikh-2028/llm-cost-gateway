@@ -1,15 +1,22 @@
-"""Saving every request to PostgreSQL, and reading spending totals back.
+"""Everything stored in PostgreSQL.
 
-Each row of the `requests` table is one AI call: who made it, which model
-answered, how many tokens it used, what it cost and how long it took.
+- `requests`: one row per AI call, with who made it, which model answered,
+  tokens, cost, how long it took, and whether the cache answered it.
+- `cache_entries`: saved answers, each with the embedding of its question,
+  so similar questions can be found with pgvector.
 """
 
 from dataclasses import dataclass
 
+import numpy as np
+import psycopg
+from pgvector.psycopg import register_vector_async
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-SCHEMA = """
+from app.embeddings import DIMENSIONS
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS requests (
     id            BIGSERIAL PRIMARY KEY,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -23,7 +30,24 @@ CREATE TABLE IF NOT EXISTS requests (
     cost_usd      NUMERIC(14, 8) NOT NULL,
     latency_ms    INTEGER NOT NULL
 );
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS cache_hit BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS saved_usd NUMERIC(14, 8) NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS requests_team_time ON requests (team, created_at);
+
+CREATE TABLE IF NOT EXISTS cache_entries (
+    id            BIGSERIAL PRIMARY KEY,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    model_alias   TEXT NOT NULL,
+    prompt        TEXT NOT NULL,
+    embedding     vector({DIMENSIONS}) NOT NULL,
+    response      TEXT NOT NULL,
+    cost_usd      NUMERIC(14, 8) NOT NULL,   -- what the original answer cost: saved on every reuse
+    hits          INTEGER NOT NULL DEFAULT 0,
+    last_hit_at   TIMESTAMPTZ
+);
+-- HNSW: a pgvector index that finds the nearest vectors without comparing against every row.
+CREATE INDEX IF NOT EXISTS cache_entries_embedding
+    ON cache_entries USING hnsw (embedding vector_cosine_ops);
 """
 
 
@@ -40,17 +64,35 @@ class RequestRecord:
     output_tokens: int
     cost_usd: float
     latency_ms: int
+    cache_hit: bool = False
+    saved_usd: float = 0.0
+
+
+@dataclass
+class CacheMatch:
+    """The closest saved answer to a new question."""
+
+    id: int
+    prompt: str
+    response: str
+    cost_usd: float
+    similarity: float  # 1.0 = same direction (same meaning), 0 = unrelated
 
 
 class Store:
     """All database access goes through this class."""
 
     def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
         # A pool keeps a few connections open and lends them out, so each
         # request does not pay the cost of opening a new connection.
-        self.pool = AsyncConnectionPool(database_url, min_size=1, max_size=10, open=False)
+        self.pool = AsyncConnectionPool(database_url, min_size=1, max_size=10, open=False,
+                                        configure=register_vector_async)
 
     async def open(self) -> None:
+        # The vector type must exist before pooled connections can register it.
+        async with await psycopg.AsyncConnection.connect(self.database_url, autocommit=True) as conn:
+            await conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
         await self.pool.open()
         async with self.pool.connection() as conn:
             await conn.execute(SCHEMA)
@@ -58,22 +100,26 @@ class Store:
     async def close(self) -> None:
         await self.pool.close()
 
+    # ---------- requests and spending ----------
+
     async def save(self, r: RequestRecord) -> None:
         async with self.pool.connection() as conn:
             await conn.execute(
-                """INSERT INTO requests (team, feature, model_alias, model_name, provider,
-                                         input_tokens, output_tokens, cost_usd, latency_ms)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                (r.team, r.feature, r.model_alias, r.model_name, r.provider,
-                 r.input_tokens, r.output_tokens, r.cost_usd, r.latency_ms),
+                """INSERT INTO requests (team, feature, model_alias, model_name, provider, input_tokens,
+                                         output_tokens, cost_usd, latency_ms, cache_hit, saved_usd)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (r.team, r.feature, r.model_alias, r.model_name, r.provider, r.input_tokens,
+                 r.output_tokens, r.cost_usd, r.latency_ms, r.cache_hit, r.saved_usd),
             )
 
     async def usage(self, days: int) -> dict:
         """Totals for the last `days` days: overall, per team and per model."""
         since = "created_at >= now() - make_interval(days => %s)"
         totals = """COUNT(*) AS requests,
+                    COUNT(*) FILTER (WHERE cache_hit) AS cache_hits,
                     COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
-                    COALESCE(SUM(cost_usd), 0)::float AS cost_usd"""
+                    COALESCE(SUM(cost_usd), 0)::float AS cost_usd,
+                    COALESCE(SUM(saved_usd), 0)::float AS saved_usd"""
         async with self.pool.connection() as conn:
             conn.row_factory = dict_row
             overall = await (await conn.execute(f"SELECT {totals} FROM requests WHERE {since}", (days,))).fetchone()
@@ -83,3 +129,35 @@ class Store:
                 f"SELECT model_alias AS model, {totals} FROM requests WHERE {since} GROUP BY model_alias ORDER BY cost_usd DESC",
                 (days,))).fetchall()
         return {"days": days, "total": overall, "by_team": by_team, "by_model": by_model}
+
+    # ---------- semantic cache ----------
+
+    async def nearest_cached(self, model_alias: str, embedding: list[float], max_age_hours: int) -> CacheMatch | None:
+        """The saved answer whose question is closest in meaning, if any.
+
+        `<=>` is pgvector's cosine distance (0 = same direction), so
+        similarity = 1 - distance. Only fresh entries for the same model count.
+        """
+        vector = np.array(embedding, dtype=np.float32)
+        async with self.pool.connection() as conn:
+            row = await (await conn.execute(
+                """SELECT id, prompt, response, cost_usd::float, 1 - (embedding <=> %s) AS similarity
+                   FROM cache_entries
+                   WHERE model_alias = %s AND created_at >= now() - make_interval(hours => %s)
+                   ORDER BY embedding <=> %s
+                   LIMIT 1""",
+                (vector, model_alias, max_age_hours, vector),
+            )).fetchone()
+        return CacheMatch(*row) if row else None
+
+    async def add_to_cache(self, model_alias: str, prompt: str, embedding: list[float], response: str, cost: float) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """INSERT INTO cache_entries (model_alias, prompt, embedding, response, cost_usd)
+                   VALUES (%s, %s, %s, %s, %s)""",
+                (model_alias, prompt, np.array(embedding, dtype=np.float32), response, cost),
+            )
+
+    async def record_cache_hit(self, entry_id: int) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE cache_entries SET hits = hits + 1, last_hit_at = now() WHERE id = %s", (entry_id,))

@@ -7,3 +7,6 @@ pytest
 httpx
 psycopg[binary]
 psycopg-pool
+pgvector
+numpy
+sentence-transformers

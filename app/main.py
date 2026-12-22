@@ -13,8 +13,10 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from pydantic import BaseModel
 
+from app.cache import SemanticCache
 from app.config import get_models, get_settings
 from app.db import RequestRecord, Store
+from app.embeddings import Embedder, SentenceTransformerEmbedder
 from app.pricing import cost_usd
 from app.providers import LLMClient
 
@@ -29,7 +31,7 @@ async def lifespan(app: FastAPI):
     await store.close()
 
 
-app = FastAPI(title="LLM Cost Gateway", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="LLM Cost Gateway", version="0.3.0", lifespan=lifespan)
 
 
 class Message(BaseModel):
@@ -61,6 +63,38 @@ def get_store() -> Store:
     return app.state.store
 
 
+_embedder: Embedder | None = None
+
+
+def get_embedder() -> Embedder:
+    """The real embedding model (tests swap in a small fake one)."""
+    global _embedder
+    if _embedder is None:
+        _embedder = SentenceTransformerEmbedder()
+    return _embedder
+
+
+def get_cache(store: Store = Depends(get_store), embedder: Embedder = Depends(get_embedder)) -> SemanticCache:
+    settings = get_settings()
+    return SemanticCache(store, embedder, settings.cache_similarity_threshold, settings.cache_max_age_hours)
+
+
+def openai_reply(model_name: str, text: str, input_tokens: int, output_tokens: int) -> dict:
+    """A reply in the OpenAI response format, so apps need no changes."""
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model_name,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": input_tokens,
+            "completion_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        },
+    }
+
+
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
@@ -72,18 +106,39 @@ async def chat_completions(
     response: Response,
     x_team: str = Header(default="unknown"),  # which team is calling, sent as the X-Team header
     x_feature: str | None = Header(default=None),  # optional: which product feature, as X-Feature
+    x_cache: str | None = Header(default=None),  # "skip" to force a fresh answer
     llm: LLMClient = Depends(get_llm_client),
     store: Store = Depends(get_store),
+    cache: SemanticCache = Depends(get_cache),
 ) -> dict:
     models = get_models()
     alias = request.model or get_settings().default_model
     if alias not in models:
         raise HTTPException(status_code=400, detail=f"Unknown model '{alias}'. Choose one of: {sorted(models)}")
     model = models[alias]
-
-    options = {k: v for k, v in {"temperature": request.temperature, "max_tokens": request.max_tokens}.items() if v is not None}
+    messages = [m.model_dump() for m in request.messages]
+    use_cache = get_settings().cache_enabled and (x_cache or "").lower() != "skip"
     started = time.perf_counter()
-    result = await llm.chat(model, [m.model_dump() for m in request.messages], **options)
+
+    # 1. Has a question with the same meaning been answered recently?
+    lookup = await cache.lookup(model.alias, messages) if use_cache else None
+    if lookup and lookup.match:
+        hit = lookup.match
+        await store.save(RequestRecord(
+            team=x_team, feature=x_feature, model_alias=model.alias, model_name=model.name,
+            provider=model.provider, input_tokens=0, output_tokens=0, cost_usd=0.0,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            cache_hit=True, saved_usd=hit.cost_usd,  # we avoided paying for the answer again
+        ))
+        response.headers["X-Gateway-Cache"] = "HIT"
+        response.headers["X-Gateway-Similarity"] = f"{hit.similarity:.3f}"
+        response.headers["X-Gateway-Cost-USD"] = "0.00000000"
+        response.headers["X-Gateway-Model"] = model.name
+        return openai_reply(model.name, hit.response, 0, 0)
+
+    # 2. No match: ask the AI, record the cost, and remember the answer.
+    options = {k: v for k, v in {"temperature": request.temperature, "max_tokens": request.max_tokens}.items() if v is not None}
+    result = await llm.chat(model, messages, **options)
     latency_ms = round((time.perf_counter() - started) * 1000)
 
     cost = cost_usd(model, result.input_tokens, result.output_tokens)
@@ -92,24 +147,14 @@ async def chat_completions(
         provider=model.provider, input_tokens=result.input_tokens, output_tokens=result.output_tokens,
         cost_usd=cost, latency_ms=latency_ms,
     ))
+    if lookup:
+        await cache.save(model.alias, messages, lookup.embedding, result.text, cost)
 
     # Extra headers tell the calling app what this request cost and which model answered.
+    response.headers["X-Gateway-Cache"] = "MISS" if use_cache else "SKIP"
     response.headers["X-Gateway-Cost-USD"] = f"{cost:.8f}"
     response.headers["X-Gateway-Model"] = model.name
-
-    # Reply in the OpenAI response format, so apps need no changes.
-    return {
-        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": model.name,
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": result.text}, "finish_reason": "stop"}],
-        "usage": {
-            "prompt_tokens": result.input_tokens,
-            "completion_tokens": result.output_tokens,
-            "total_tokens": result.input_tokens + result.output_tokens,
-        },
-    }
+    return openai_reply(model.name, result.text, result.input_tokens, result.output_tokens)
 
 
 @app.get("/v1/usage")

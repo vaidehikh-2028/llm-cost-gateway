@@ -7,7 +7,7 @@ from app.pricing import cost_usd
 
 
 def ask(client, model="small", team=None, feature=None):
-    headers = {}
+    headers = {"X-Cache": "skip"}  # cost tests want every request to reach the AI
     if team:
         headers["X-Team"] = team
     if feature:

@@ -14,7 +14,8 @@ os.environ.setdefault("DATABASE_URL", "postgresql://postgres:postgres@localhost:
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.main import app, get_llm_client  # noqa: E402
+from app.embeddings import HashingEmbedder  # noqa: E402
+from app.main import app, get_embedder, get_llm_client  # noqa: E402
 from app.providers import ChatResult  # noqa: E402
 
 
@@ -38,10 +39,11 @@ def fake_llm():
 
 @pytest.fixture
 def client(fake_llm):
-    """A test client with the fake AI and an empty requests table."""
+    """A test client with the fake AI, a fake embedder and empty tables."""
     app.dependency_overrides[get_llm_client] = lambda: fake_llm
+    app.dependency_overrides[get_embedder] = lambda: HashingEmbedder()
     with TestClient(app) as test_client:  # `with` runs startup, which creates the table
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-            conn.execute("TRUNCATE requests")
+            conn.execute("TRUNCATE requests, cache_entries")
         yield test_client
     app.dependency_overrides.clear()
