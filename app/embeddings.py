@@ -7,6 +7,7 @@ direction, even when the words differ. The cache compares those directions
 
 import hashlib
 import re
+import threading
 from typing import Protocol
 
 import numpy as np
@@ -27,12 +28,15 @@ class SentenceTransformerEmbedder:
     def __init__(self, model_name: str = "sentence-transformers/all-MiniLM-L6-v2") -> None:
         self.model_name = model_name
         self._model = None
+        self._lock = threading.Lock()
 
     def embed(self, text: str) -> list[float]:
         if self._model is None:  # load on first use, so the gateway starts quickly
-            from sentence_transformers import SentenceTransformer
+            with self._lock:  # two requests arriving together must not load it twice
+                if self._model is None:
+                    from sentence_transformers import SentenceTransformer
 
-            self._model = SentenceTransformer(self.model_name)
+                    self._model = SentenceTransformer(self.model_name)
         vector = self._model.encode(text, normalize_embeddings=True)
         return vector.tolist()
 

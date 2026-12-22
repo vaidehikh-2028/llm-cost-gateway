@@ -71,7 +71,7 @@ class ToolError(Exception):
 
 def _days(args: dict) -> int:
     days = args.get("days")
-    if not isinstance(days, int) or not 1 <= days <= 365:
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:  # True counts as int in Python
         raise ToolError("days must be a whole number from 1 to 365")
     return days
 
@@ -103,7 +103,7 @@ async def run_tool(name: str, args: dict, store: Store, budgets: BudgetConfig) -
         return await store.cache_stats(_days(args), _team(args))
     if name == "get_costliest_requests":
         limit = args.get("limit", 5)
-        if not isinstance(limit, int) or not 1 <= limit <= 20:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
             raise ToolError("limit must be a whole number from 1 to 20")
         return await store.costliest_requests(_days(args), limit, _team(args))
     raise ToolError(f"unknown tool '{name}'")

@@ -16,9 +16,13 @@ services:
 
   gateway:
     build: .
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false   # still starts (without API keys) if .env has not been created yet
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/gateway
+    volumes:
+      - hf-cache:/root/.cache/huggingface   # download the embedding model once, not on every restart
     ports: ["8000:8000"]
     depends_on:
       postgres:
@@ -46,3 +50,4 @@ services:
 
 volumes:
   pgdata:
+  hf-cache:

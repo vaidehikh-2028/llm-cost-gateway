@@ -5,6 +5,8 @@ and the gateway forwards them to the chosen AI model, then records what each
 request cost.
 """
 
+import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -12,7 +14,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from prometheus_client import make_asgi_app
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.assistant import ask_assistant
 from app.budget import BudgetStatus, decide, load_budgets
@@ -27,6 +29,10 @@ from app.providers import LLMClient
 from app.router import CHEAP, EXPENSIVE, RouteDecision, Router
 
 
+log = logging.getLogger("gateway")
+TEAM_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")  # keeps team names safe as database values and metric labels
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Runs once at startup (connect to the database) and once at shutdown."""
@@ -37,7 +43,7 @@ async def lifespan(app: FastAPI):
     await store.close()
 
 
-app = FastAPI(title="LLM Cost Gateway", version="0.7.0", lifespan=lifespan)
+app = FastAPI(title="LLM Cost Gateway", version="0.7.1", lifespan=lifespan)
 app.mount("/metrics", make_asgi_app())  # Prometheus reads live numbers from here
 
 
@@ -50,7 +56,7 @@ class ChatRequest(BaseModel):
     """The OpenAI chat request format (the fields this gateway supports)."""
 
     model: str | None = None  # an alias from config/models.yaml; empty means the default
-    messages: list[Message]
+    messages: list[Message] = Field(min_length=1)
     temperature: float | None = None
     max_tokens: int | None = None
 
@@ -98,14 +104,15 @@ def get_cache(store: Store = Depends(get_store), embedder: Embedder = Depends(ge
     return SemanticCache(store, embedder, settings.cache_similarity_threshold, settings.cache_max_age_hours)
 
 
-def openai_reply(model_name: str, text: str, input_tokens: int, output_tokens: int) -> dict:
+def openai_reply(model_name: str, text: str, input_tokens: int, output_tokens: int,
+                 finish_reason: str = "stop") -> dict:
     """A reply in the OpenAI response format, so apps need no changes."""
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model_name,
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": finish_reason}],
         "usage": {
             "prompt_tokens": input_tokens,
             "completion_tokens": output_tokens,
@@ -143,6 +150,8 @@ async def chat_completions(
     cache: SemanticCache = Depends(get_cache),
     router: Router = Depends(get_router),
 ) -> dict:
+    if not TEAM_NAME.match(x_team):
+        raise HTTPException(status_code=400, detail="X-Team must be 1-64 letters, digits, '.', '_' or '-'.")
     models = get_models()
     requested = request.model or get_settings().default_model
     if requested != "auto" and requested not in models:
@@ -162,7 +171,15 @@ async def chat_completions(
     # The question's embedding is needed by the cache and by a trained router:
     # compute it once and share it.
     needs_embedding = skip is None or (requested == "auto" and router.classifier is not None)
-    embedding = await cache.embed(messages) if needs_embedding else None
+    embedding = None
+    if needs_embedding:
+        try:
+            embedding = await cache.embed(messages)
+        except Exception:
+            # The cache and router are optimisations: without an embedding the
+            # request still gets answered, just without them.
+            log.exception("embedding failed; answering without the cache")
+            skip = skip or "embedding-error"
 
     # 0. "auto": the router picks the cheap or the expensive model.
     route: RouteDecision | None = router.route(messages, embedding) if requested == "auto" else None
@@ -221,7 +238,7 @@ async def chat_completions(
     # When the router chose the cheap model, the saving is what the expensive
     # model would have charged for the same tokens, minus what we paid.
     routing_saving = 0.0
-    if route and model.alias != EXPENSIVE:
+    if route and route.model_alias == CHEAP and budget.action != "downgrade":
         routing_saving = max(cost_usd(models[EXPENSIVE], result.input_tokens, result.output_tokens) - cost, 0.0)
     await store.save(RequestRecord(
         team=x_team, feature=x_feature, model_alias=model.alias, model_name=model.name,
@@ -229,7 +246,7 @@ async def chat_completions(
         cost_usd=cost, latency_ms=latency_ms, saved_usd=routing_saving,
         requested_model=requested, route_p_easy=route.p_easy if route else None,
     ))
-    if lookup:
+    if lookup and result.finish_reason == "stop":  # never reuse an answer that was cut off
         await cache.save(x_team, model.alias, messages, lookup.embedding, result.text, cost)
 
     # Extra headers tell the calling app what this request cost and which model answered.
@@ -242,7 +259,7 @@ async def chat_completions(
     record_request(x_team, model.alias, "miss" if skip is None else "skip", time.perf_counter() - started,
                    cost=cost, saved=routing_saving, saved_source="routing",
                    input_tokens=result.input_tokens, output_tokens=result.output_tokens)
-    return openai_reply(model.name, result.text, result.input_tokens, result.output_tokens)
+    return openai_reply(model.name, result.text, result.input_tokens, result.output_tokens, result.finish_reason)
 
 
 class AssistantRequest(BaseModel):
@@ -262,9 +279,16 @@ async def assistant(
     if not request.question.strip():
         raise HTTPException(status_code=400, detail="Ask a question.")
     model = get_models()[EXPENSIVE]  # tool use needs the stronger model
+    budgets_config = load_budgets(get_settings().budgets_file)
+    budget = decide(ASSISTANT_TEAM, await store.month_spend(ASSISTANT_TEAM), budgets_config)
+    if budget.action != "allow":
+        BUDGET_ACTIONS.labels(team=ASSISTANT_TEAM, action=budget.action).inc()
+    if budget.action in ("downgrade", "block"):  # the agent needs the strong model, so over budget means stop
+        raise HTTPException(status_code=429,
+                            detail=f"The spending assistant has used its ${budget.limit_usd:.2f} monthly budget.")
     started = time.perf_counter()
     try:
-        result = await ask_assistant(llm, model, store, load_budgets(get_settings().budgets_file), request.question)
+        result = await ask_assistant(llm, model, store, budgets_config, request.question)
     except Exception as error:
         ERRORS.labels(model=model.alias, error=type(error).__name__).inc()
         raise HTTPException(status_code=502, detail=f"AI provider error from {model.provider}: {type(error).__name__}")

@@ -44,6 +44,7 @@ class ChatResult:
     text: str
     input_tokens: int
     output_tokens: int
+    finish_reason: str = "stop"  # "stop" = finished; "length" = cut off by max_tokens
 
 
 class LLMClient:
@@ -65,6 +66,7 @@ class LLMClient:
             text=reply.choices[0].message.content or "",
             input_tokens=reply.usage.prompt_tokens if reply.usage else 0,
             output_tokens=reply.usage.completion_tokens if reply.usage else 0,
+            finish_reason=reply.choices[0].finish_reason or "stop",
         )
 
     async def chat_with_tools(self, model: ModelInfo, messages: list[dict], tools: list[dict]) -> ToolChatResult:

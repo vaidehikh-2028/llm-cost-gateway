@@ -47,8 +47,8 @@ CREATE TABLE IF NOT EXISTS cache_entries (
     hits          INTEGER NOT NULL DEFAULT 0,
     last_hit_at   TIMESTAMPTZ
 );
--- HNSW: a pgvector index that finds the nearest vectors without comparing against every row.
 ALTER TABLE cache_entries ADD COLUMN IF NOT EXISTS team TEXT NOT NULL DEFAULT 'unknown';
+-- HNSW: a pgvector index that finds the nearest vectors without comparing against every row.
 CREATE INDEX IF NOT EXISTS cache_entries_embedding
     ON cache_entries USING hnsw (embedding vector_cosine_ops);
 """
@@ -127,12 +127,11 @@ class Store:
                     COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
                     COALESCE(SUM(cost_usd), 0)::float AS cost_usd,
                     COALESCE(SUM(saved_usd), 0)::float AS saved_usd"""
-        async with self.pool.connection() as conn:
-            conn.row_factory = dict_row
-            overall = await (await conn.execute(f"SELECT {totals} FROM requests WHERE {since}", (days,))).fetchone()
-            by_team = await (await conn.execute(
+        async with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            overall = await (await cur.execute(f"SELECT {totals} FROM requests WHERE {since}", (days,))).fetchone()
+            by_team = await (await cur.execute(
                 f"SELECT team, {totals} FROM requests WHERE {since} GROUP BY team ORDER BY cost_usd DESC", (days,))).fetchall()
-            by_model = await (await conn.execute(
+            by_model = await (await cur.execute(
                 f"SELECT model_alias AS model, {totals} FROM requests WHERE {since} GROUP BY model_alias ORDER BY cost_usd DESC",
                 (days,))).fetchall()
         return {"days": days, "total": overall, "by_team": by_team, "by_model": by_model}
@@ -175,14 +174,12 @@ class Store:
                     WHERE created_at >= now() - make_interval(days => %s)
                       AND (%s::text IS NULL OR team = %s)
                     GROUP BY 1 ORDER BY {"1" if group_by == "day" else "cost_usd DESC"}"""
-        async with self.pool.connection() as conn:
-            conn.row_factory = dict_row
-            return await (await conn.execute(query, (days, team, team))).fetchall()
+        async with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            return await (await cur.execute(query, (days, team, team))).fetchall()
 
     async def cache_stats(self, days: int, team: str | None = None) -> dict:
-        async with self.pool.connection() as conn:
-            conn.row_factory = dict_row
-            return await (await conn.execute(
+        async with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            return await (await cur.execute(
                 """SELECT COUNT(*) FILTER (WHERE cache_hit) AS hits,
                           COUNT(*) AS requests,
                           COALESCE(SUM(saved_usd) FILTER (WHERE cache_hit), 0)::float AS saved_by_cache_usd,
@@ -194,9 +191,8 @@ class Store:
             )).fetchone()
 
     async def costliest_requests(self, days: int, limit: int, team: str | None = None) -> list[dict]:
-        async with self.pool.connection() as conn:
-            conn.row_factory = dict_row
-            return await (await conn.execute(
+        async with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            return await (await cur.execute(
                 """SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS time_utc, team, feature,
                           model_alias AS model, input_tokens, output_tokens, cost_usd::float AS cost_usd
                    FROM requests
@@ -217,7 +213,11 @@ class Store:
         for the same model count: one team never sees another team's answers.
         """
         vector = np.array(embedding, dtype=np.float32)
-        async with self.pool.connection() as conn:
+        async with self.pool.connection() as conn, conn.transaction():
+            # The HNSW index finds the nearest entries first and filters by team and
+            # model afterwards; a wider search (default 40) keeps a team's own match
+            # from being crowded out by other teams' entries.
+            await conn.execute("SET LOCAL hnsw.ef_search = 200")
             row = await (await conn.execute(
                 """SELECT id, prompt, response, cost_usd::float, 1 - (embedding <=> %s) AS similarity
                    FROM cache_entries
