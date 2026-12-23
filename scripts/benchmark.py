@@ -17,7 +17,7 @@ free tier's daily limit is reached, the script stops cleanly; run the same
 command again later (the next day if needed) and it continues where it stopped.
 When all requests are done it writes results/benchmark_report.md.
 
-    --rpm N        AI calls per minute (default 10; lower it if you see rate limits)
+    --rpm N        AI calls per minute (default 4: free-tier Flash models allow 5)
     --limit N      only run the first N requests (a quick trial)
     --report       just rebuild the report from the saved rows
     --fresh        delete saved progress and start again
@@ -37,7 +37,7 @@ import openai
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import get_models  # noqa: E402
+from app.config import ModelInfo, get_models  # noqa: E402
 from app.judge import judge_messages, parse_verdict  # noqa: E402
 from app.main import is_temporary  # noqa: E402
 from app.pricing import cost_usd  # noqa: E402
@@ -50,6 +50,9 @@ STATE = RESULTS / "benchmark_state.json"
 REPORT = RESULTS / "benchmark_report.md"
 GATEWAY = "http://localhost:8000"
 PASS_MARK = 8
+# The judge grades an answer against a reference answer, an easier job than writing one,
+# so it runs on Flash-Lite (500 free requests a day) and leaves the Flash quota for baselines.
+JUDGE_MODEL = "gemini-3.5-flash-lite"
 RETRY_WAITS = [15, 30, 60, 120]  # seconds
 
 FIELDS = ["n", "question", "domain", "kind",
@@ -132,8 +135,13 @@ async def ask_baseline(llm: LLMClient, question: str) -> dict:
             "base_latency_s": round(time.perf_counter() - started, 3), "base_answer": result.text}
 
 
+def judge_model() -> ModelInfo:
+    # Prices are 0 because the judge is measurement cost, never counted as gateway cost.
+    return ModelInfo(alias="judge", provider="gemini", name=JUDGE_MODEL, input_per_million=0, output_per_million=0)
+
+
 async def judge(llm: LLMClient, question: str, reference: str, candidate: str) -> dict:
-    result, _ = await chat_large(llm, judge_messages(question, reference, candidate), temperature=0)
+    result = await llm.chat(judge_model(), judge_messages(question, reference, candidate), temperature=0)
     verdict = parse_verdict(result.text)
     if verdict is None:
         return {"judge_score": "", "judge_reason": "unreadable judge reply", "verdict": "unjudged"}
@@ -201,17 +209,26 @@ async def _run_rows(questions, done, team, llm, pacer, large_names, baselines, n
                 row |= await patiently(lambda: ask_gateway(http, team, text), "gateway")
                 write_state(pending={"n": n, "gateway": {k: row[k] for k in FIELDS if k.startswith("gw_")}})
 
-            if text in baselines:
-                prev = baselines[text]
+            fresh_from_large = row["gw_cache"] != "HIT" and row["gw_model"] in large_names
+            prev = baselines.get(text)
+            if prev:
+                # Exact repeat: reuse the baseline already paid for.
                 row |= {k: prev[k] for k in ("base_model", "base_cost_usd", "base_latency_s", "base_answer")}
+            elif fresh_from_large:
+                # The gateway's answer already IS the expensive model's answer to this exact question,
+                # so it is the baseline: asking again would only spend the small daily quota.
+                row |= {"base_model": row["gw_model"], "base_cost_usd": row["gw_cost_usd"],
+                        "base_latency_s": row["gw_latency_s"], "base_answer": row["gw_answer"]}
             else:
                 await pacer.wait()
                 row |= await patiently(lambda: ask_baseline(llm, text), "baseline")
 
-            fresh_from_large = row["gw_cache"] != "HIT" and row["gw_model"] in large_names
             if fresh_from_large:
                 row |= {"judge_score": "", "judge_reason": "answered by the expensive model itself",
                         "verdict": "pass"}
+            elif prev and row["gw_answer"] == prev["gw_answer"]:
+                # Same question, same answer (served from the cache): the verdict cannot change.
+                row |= {k: prev[k] for k in ("judge_score", "judge_reason", "verdict")}
             else:
                 await pacer.wait()
                 row |= await patiently(lambda: judge(llm, text, row["base_answer"], row["gw_answer"]), "judge")
@@ -284,13 +301,15 @@ def build_report() -> str:
     lines += ["", "## How to read this", "",
               f"- {len(to_large)} requests went to the expensive model and count as full quality without judging.",
               f"- {len(judged) - len(to_large)} answers (cheap model or cache) were scored by the judge "
-              f"({large}) against the baseline answer; {len(unjudged)} judge replies could not be read and are left out.",
+              f"({JUDGE_MODEL}) against the baseline answer; {len(unjudged)} judge replies could not be read "
+              "and are left out. An exact repeat answered from the cache reuses its original's verdict.",
               f"- Routing + cache explain ${saved_routing + saved_cache:.6f} of the ${base_cost - gw_cost:.6f} saved; "
               "the rest is answers from the expensive model being shorter or longer than its baseline answer "
               "(answer length varies from run to run).",
               "- The judge's own calls are measurement cost, not gateway cost, so they are not counted.",
               "- Costs use the per-token prices in config/models.yaml. The run itself used the free tier.",
-              "- The judge is the same model family as the baseline, so it may slightly favour that style of answer.",
+              "- The judge is a lighter model than the baseline: it compares against a reference answer "
+              "rather than answering itself. It is the same model family, so it may favour that style of answer.",
               ]
     backup_base = [r for r in rows if r.get("base_model") and r["base_model"] != large]
     if backup_base:
@@ -314,7 +333,7 @@ def build_report() -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--rpm", type=int, default=10)
+    parser.add_argument("--rpm", type=int, default=4)  # Flash models allow 5 a minute on the free tier
     parser.add_argument("--limit", type=int)
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--fresh", action="store_true")

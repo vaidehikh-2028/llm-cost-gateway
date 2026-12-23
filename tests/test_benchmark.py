@@ -23,10 +23,12 @@ class FakeLLM:
 
     def __init__(self, fail_after: int | None = None) -> None:
         self.calls = 0
+        self.models = []
         self.fail_after = fail_after
 
     async def chat(self, model, messages, **options):
         self.calls += 1
+        self.models.append(model.name)
         if self.fail_after is not None and self.calls > self.fail_after:
             raise openai.RateLimitError("quota", response=httpx.Response(429, request=httpx.Request("POST", "http://x")), body=None)
         if messages[0]["role"] == "system":  # the judge
@@ -71,7 +73,10 @@ def test_full_run_measures_cost_cache_and_quality(bench_env):
     assert rows[1]["verdict"] == "pass" and rows[1]["judge_score"] == ""  # not judged: it IS the expensive model
     assert rows[0]["judge_score"] == "9" and rows[2]["judge_score"] == "9"  # cheap and cached answers were judged
     assert rows[2]["base_answer"] == rows[0]["base_answer"]  # repeat reused the baseline: one call, not two
-    assert llm.calls == 2 + 2  # 2 baselines + 2 judge calls
+    assert llm.calls == 2  # q1: baseline + judge; q2: its own answer is the baseline; q3: everything reused
+    assert rows[1]["base_answer"] == rows[1]["gw_answer"]
+    judge_calls = [m for m in llm.models if m == bench.JUDGE_MODEL]
+    assert len(judge_calls) == 1  # the judge runs on Flash-Lite, not the expensive model
 
     report = bench.build_report()
     assert "Cache hit rate | 33.3%" in report
@@ -125,7 +130,7 @@ def test_baseline_uses_backup_when_large_is_overloaded(bench_env):
     bench_env.setattr(bench, "LLMClient", lambda: OverloadedLarge())
     assert asyncio.run(bench.run(rpm=6000, limit=None)) is True
     rows = bench.load_rows()
-    assert {r["base_model"] for r in rows} == {"gemini-3.8-flash"}
+    assert rows[0]["base_model"] == "gemini-3.8-flash"  # needed its own baseline call: backup answered
     assert "came from the backup model" in bench.build_report()
 
 
