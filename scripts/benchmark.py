@@ -1,0 +1,311 @@
+"""Measure what the gateway saves, and what it costs in answer quality.
+
+Run it inside the gateway container while `docker compose up` is running:
+
+    docker compose exec gateway python -m scripts.benchmark
+
+For every request in data/benchmark_questions.csv, in order:
+1. GATEWAY:   send it through the gateway with model "auto" (router + cache on);
+2. BASELINE:  send the same question straight to the expensive model, which is
+              what a company without the gateway would pay for every request;
+3. JUDGE:     if the gateway's answer did not come fresh from the expensive model
+              (the router chose the cheap one, or the cache answered), the judge
+              scores it against the baseline answer, 1-10. 8 or more = "as good".
+
+Progress is saved after every request to results/benchmark_rows.csv. If the
+free tier's daily limit is reached, the script stops cleanly; run the same
+command again later (the next day if needed) and it continues where it stopped.
+When all requests are done it writes results/benchmark_report.md.
+
+    --rpm N        AI calls per minute (default 10; lower it if you see rate limits)
+    --limit N      only run the first N requests (a quick trial)
+    --report       just rebuild the report from the saved rows
+    --fresh        delete saved progress and start again
+"""
+
+import argparse
+import asyncio
+import csv
+import json
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+import openai
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.config import get_models  # noqa: E402
+from app.judge import judge_messages, parse_verdict  # noqa: E402
+from app.pricing import cost_usd  # noqa: E402
+from app.providers import LLMClient  # noqa: E402
+
+QUESTIONS = Path("data/benchmark_questions.csv")
+RESULTS = Path("results")
+ROWS = RESULTS / "benchmark_rows.csv"
+STATE = RESULTS / "benchmark_state.json"
+REPORT = RESULTS / "benchmark_report.md"
+GATEWAY = "http://localhost:8000"
+PASS_MARK = 8
+RETRY_WAITS = [15, 30, 60, 120]  # seconds
+
+FIELDS = ["n", "question", "domain", "kind",
+          "gw_model", "gw_cache", "gw_route", "gw_cost_usd", "gw_latency_s", "gw_answer",
+          "base_cost_usd", "base_latency_s", "base_answer",
+          "judge_score", "judge_reason", "verdict"]
+
+
+class OutOfQuota(Exception):
+    """The provider keeps refusing: most likely the daily free-tier limit."""
+
+
+class Pacer:
+    """Keeps AI calls under the free tier's requests-per-minute limit."""
+
+    def __init__(self, rpm: int) -> None:
+        self.gap = 60 / rpm
+        self.last = 0.0
+
+    async def wait(self) -> None:
+        delay = self.last + self.gap - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        self.last = time.monotonic()
+
+
+async def patiently(make_call, what: str):
+    """Retry rate-limit and server errors with growing waits; give up after about 4 minutes."""
+    waits = RETRY_WAITS
+    for attempt in range(len(waits) + 1):
+        try:
+            return await make_call()
+        except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError, RetryableGateway) as error:
+            if attempt == len(waits):
+                raise OutOfQuota(f"{what}: still failing after retries ({type(error).__name__})") from error
+            print(f"    {what}: {type(error).__name__}, waiting {waits[attempt]}s and retrying")
+            await asyncio.sleep(waits[attempt])
+
+
+class RetryableGateway(Exception):
+    """The gateway answered 502 because the AI provider refused (usually a rate limit)."""
+
+
+async def ask_gateway(http: httpx.AsyncClient, team: str, question: str) -> dict:
+    started = time.perf_counter()
+    reply = await http.post(f"{GATEWAY}/v1/chat/completions",
+                            headers={"X-Team": team, "X-Feature": "benchmark"},
+                            json={"model": "auto", "messages": [{"role": "user", "content": question}]})
+    return parse_gateway_reply(reply, time.perf_counter() - started)
+
+
+def parse_gateway_reply(reply: httpx.Response, latency: float) -> dict:
+    if reply.status_code == 502:
+        raise RetryableGateway(reply.json().get("detail", ""))
+    reply.raise_for_status()
+    h = reply.headers
+    return {"gw_model": h["X-Gateway-Model"], "gw_cache": h["X-Gateway-Cache"],
+            "gw_route": h.get("X-Gateway-Route", ""), "gw_cost_usd": float(h["X-Gateway-Cost-USD"]),
+            "gw_latency_s": round(latency, 3), "gw_answer": reply.json()["choices"][0]["message"]["content"]}
+
+
+async def ask_baseline(llm: LLMClient, question: str) -> dict:
+    large = get_models()["large"]
+    started = time.perf_counter()
+    result = await llm.chat(large, [{"role": "user", "content": question}])
+    return {"base_cost_usd": cost_usd(large, result.input_tokens, result.output_tokens),
+            "base_latency_s": round(time.perf_counter() - started, 3), "base_answer": result.text}
+
+
+async def judge(llm: LLMClient, question: str, reference: str, candidate: str) -> dict:
+    result = await llm.chat(get_models()["large"], judge_messages(question, reference, candidate), temperature=0)
+    verdict = parse_verdict(result.text)
+    if verdict is None:
+        return {"judge_score": "", "judge_reason": "unreadable judge reply", "verdict": "unjudged"}
+    return {"judge_score": verdict.score, "judge_reason": verdict.reason,
+            "verdict": "pass" if verdict.score >= PASS_MARK else "fail"}
+
+
+def load_rows() -> list[dict]:
+    if not ROWS.exists():
+        return []
+    with ROWS.open(newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def read_state() -> dict:
+    return json.loads(STATE.read_text()) if STATE.exists() else {}
+
+
+def write_state(**changes) -> None:
+    STATE.write_text(json.dumps(read_state() | changes))
+
+
+def team_for_run() -> str:
+    """One team name per benchmark run, so the run starts with an empty cache and its own budget line."""
+    if "team" not in read_state():
+        write_state(team=f"benchmark-{uuid.uuid4().hex[:6]}")
+    return read_state()["team"]
+
+
+async def run(rpm: int, limit: int | None) -> bool:
+    RESULTS.mkdir(exist_ok=True)
+    with QUESTIONS.open(newline="", encoding="utf-8") as f:
+        questions = list(csv.DictReader(f))[:limit]
+    done = load_rows()
+    team = team_for_run()
+    llm, pacer = LLMClient(), Pacer(rpm)
+    large_name = get_models()["large"].name
+    baselines = {r["question"]: r for r in done}  # an exact repeat reuses the baseline already paid for
+
+    print(f"Benchmark team: {team}. {len(done)} of {len(questions)} requests already done.")
+    new_file = not ROWS.exists()
+    async with httpx.AsyncClient(timeout=120) as http:
+        with ROWS.open("a", newline="", encoding="utf-8") as out:
+            return await _run_rows(questions, done, team, llm, pacer, large_name, baselines, new_file, http, out)
+
+
+async def _run_rows(questions, done, team, llm, pacer, large_name, baselines, new_file, http, out) -> bool:
+    """Process each request in order, saving a row as soon as it is complete."""
+    writer = csv.DictWriter(out, fieldnames=FIELDS)
+    if new_file:
+        writer.writeheader()
+    for n, q in enumerate(questions, start=1):
+        if n <= len(done):
+            continue
+        text = q["question"]
+        try:
+            row = {"n": n, "question": text, "domain": q["domain"], "kind": q["kind"]}
+            pending = read_state().get("pending")
+            if pending and pending["n"] == n:
+                row |= pending["gateway"]  # asking again would hit the cache this answer created
+            else:
+                await pacer.wait()
+                row |= await patiently(lambda: ask_gateway(http, team, text), "gateway")
+                write_state(pending={"n": n, "gateway": {k: row[k] for k in FIELDS if k.startswith("gw_")}})
+
+            if text in baselines:
+                prev = baselines[text]
+                row |= {k: prev[k] for k in ("base_cost_usd", "base_latency_s", "base_answer")}
+            else:
+                await pacer.wait()
+                row |= await patiently(lambda: ask_baseline(llm, text), "baseline")
+
+            fresh_from_large = row["gw_cache"] != "HIT" and row["gw_model"] == large_name
+            if fresh_from_large:
+                row |= {"judge_score": "", "judge_reason": "answered by the expensive model itself",
+                        "verdict": "pass"}
+            else:
+                await pacer.wait()
+                row |= await patiently(lambda: judge(llm, text, row["base_answer"], row["gw_answer"]), "judge")
+        except OutOfQuota as error:
+            print(f"\nStopped at request {n}: {error}.\nProgress is saved. "
+                  "Run the same command again later (daily limits reset at midnight Pacific time).")
+            return False
+        writer.writerow(row)
+        out.flush()
+        write_state(pending=None)
+        baselines.setdefault(text, row)
+        tag = "HIT " if row["gw_cache"] == "HIT" else row["gw_model"].split("-")[-1][:5].ljust(5)
+        print(f"  {n:3}/{len(questions)} {tag} {row['verdict']:8} {text[:60]}")
+    return True
+
+
+def pct(part: float, whole: float) -> str:
+    return f"{100 * part / whole:.1f}%" if whole else "n/a"
+
+
+def build_report() -> str:
+    rows = load_rows()
+    if not rows:
+        return "No results yet."
+    large, small = get_models()["large"].name, get_models()["small"].name
+    f = lambda r, k: float(r[k] or 0)  # noqa: E731
+    total = len(rows)
+    base_cost = sum(f(r, "base_cost_usd") for r in rows)
+    gw_cost = sum(f(r, "gw_cost_usd") for r in rows)
+    hits = [r for r in rows if r["gw_cache"] == "HIT"]
+    misses = [r for r in rows if r["gw_cache"] != "HIT"]
+    to_small = [r for r in misses if r["gw_model"] == small]
+    to_large = [r for r in misses if r["gw_model"] == large]
+    judged = [r for r in rows if r["verdict"] in ("pass", "fail")]
+    passed = [r for r in rows if r["verdict"] == "pass"]
+    unjudged = [r for r in rows if r["verdict"] == "unjudged"]
+    wrong_hits = [r for r in hits if r["verdict"] == "fail"]
+    small_pass = [r for r in to_small if r["verdict"] == "pass"]
+    saved_cache = sum(f(r, "base_cost_usd") for r in hits)
+    saved_routing = sum(f(r, "base_cost_usd") - f(r, "gw_cost_usd") for r in to_small)
+    lat = lambda rs, k: sorted(f(r, k) for r in rs)  # noqa: E731
+    p = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))] if xs else 0  # noqa: E731
+    base_lat, gw_lat = lat(rows, "base_latency_s"), lat(rows, "gw_latency_s")
+    by_kind = {k: [r for r in rows if r["kind"] == k] for k in ("original", "paraphrase", "repeat")}
+
+    lines = [
+        "# Benchmark results", "",
+        f"{total} requests ({len(by_kind['original'])} original questions, {len(by_kind['paraphrase'])} reworded, "
+        f"{len(by_kind['repeat'])} exact repeats) across support, internal and coding questions.",
+        f"Baseline = every request sent straight to the expensive model ({large}).", "",
+        "| Metric | Result |", "|---|---|",
+        f"| Cost without gateway | ${base_cost:.6f} |",
+        f"| Cost with gateway | ${gw_cost:.6f} |",
+        f"| **Cost saved** | **{pct(base_cost - gw_cost, base_cost)}** |",
+        f"| Saved by routing / by cache | ${saved_routing:.6f} / ${saved_cache:.6f} |",
+        f"| **Quality kept** (answers rated as good as the expensive model, score >= {PASS_MARK}/10) "
+        f"| **{pct(len(passed), len(passed) + len([r for r in rows if r['verdict'] == 'fail']))}** |",
+        f"| Requests routed to the cheap model | {pct(len(to_small), len(misses))} of non-cached |",
+        f"| Cheap-model answers rated as good | {pct(len(small_pass), len(to_small))} |",
+        f"| Cache hit rate | {pct(len(hits), total)} |",
+        f"| Cache hits judged wrong | {len(wrong_hits)} of {len(hits)} |",
+        f"| Median response time: baseline / gateway | {p(base_lat, .5):.2f}s / {p(gw_lat, .5):.2f}s |",
+        f"| 95th percentile response time: baseline / gateway | {p(base_lat, .95):.2f}s / {p(gw_lat, .95):.2f}s |",
+        "", "## By request type", "", "| Type | Requests | Cache hits | Quality kept |", "|---|---|---|---|",
+    ]
+    for kind, rs in by_kind.items():
+        ok = [r for r in rs if r["verdict"] == "pass"]
+        graded = [r for r in rs if r["verdict"] in ("pass", "fail")]
+        lines.append(f"| {kind} | {len(rs)} | {len([r for r in rs if r['gw_cache'] == 'HIT'])} | {pct(len(ok), len(graded))} |")
+    lines += ["", "## How to read this", "",
+              f"- {len(to_large)} requests went to the expensive model and count as full quality without judging.",
+              f"- {len(judged) - len(to_large)} answers (cheap model or cache) were scored by the judge "
+              f"({large}) against the baseline answer; {len(unjudged)} judge replies could not be read and are left out.",
+              f"- Routing + cache explain ${saved_routing + saved_cache:.6f} of the ${base_cost - gw_cost:.6f} saved; "
+              "the rest is answers from the expensive model being shorter or longer than its baseline answer "
+              "(answer length varies from run to run).",
+              "- The judge's own calls are measurement cost, not gateway cost, so they are not counted.",
+              "- Costs use the per-token prices in config/models.yaml. The run itself used the free tier.",
+              "- The judge is the same model family as the baseline, so it may slightly favour that style of answer.",
+              ]
+    if wrong_hits:
+        lines += ["", "## Cache hits the judge marked wrong", ""]
+        lines += [f"- \"{r['question']}\" (score {r['judge_score']}): {r['judge_reason']}" for r in wrong_hits]
+    fails = [r for r in to_small if r["verdict"] == "fail"]
+    if fails:
+        lines += ["", "## Cheap-model answers the judge marked worse", ""]
+        lines += [f"- \"{r['question']}\" (score {r['judge_score']}): {r['judge_reason']}" for r in fails]
+    with QUESTIONS.open(newline="", encoding="utf-8") as f:
+        planned = sum(1 for _ in csv.DictReader(f))
+    if len(rows) < planned:
+        lines += ["", f"_Partial run: {len(rows)} of {planned} requests so far._"]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--rpm", type=int, default=10)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--report", action="store_true")
+    parser.add_argument("--fresh", action="store_true")
+    args = parser.parse_args()
+    if args.fresh:
+        for path in (ROWS, STATE, REPORT):
+            path.unlink(missing_ok=True)
+    finished = True if args.report else asyncio.run(run(args.rpm, args.limit))
+    RESULTS.mkdir(exist_ok=True)
+    REPORT.write_text(build_report(), encoding="utf-8")
+    print("\n" + REPORT.read_text(encoding="utf-8"))
+    print(f"Report saved to {REPORT}" + ("" if finished else " (partial: run again to finish)"))
+
+
+if __name__ == "__main__":
+    main()

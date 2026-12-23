@@ -23,6 +23,7 @@ services:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/gateway
     volumes:
       - hf-cache:/root/.cache/huggingface   # download the embedding model once, not on every restart
+      - ./results:/app/results   # benchmark results appear in the project folder on your laptop
     ports: ["8000:8000"]
     depends_on:
       postgres:

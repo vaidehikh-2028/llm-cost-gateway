@@ -1,0 +1,121 @@
+question,domain,kind,original
+What is the difference between OKRs and KPIs?,internal,original,
+What is a primary key in SQL?,coding,original,
+Do you offer student discounts?,support,original,
+Explain our on-call rotation best practices for a new engineer.,internal,original,
+My order says delivered but I did not receive it. What should I do?,support,original,
+How do I request a new software licence?,internal,original,
+What payment methods do you accept?,support,original,
+Summarise the key points of a good incident postmortem.,internal,original,
+Explain the GDPR right to erasure in simple terms.,internal,original,
+How do I change the language of the app?,support,original,
+Is cash on delivery available?,support,original,
+Explain the CAP theorem with an example of a real database.,coding,original,
+Write a short thank-you note to a colleague who helped finish a project on time.,internal,original,
+What is the difference between the Basic and Pro plans?,support,original,
+Who do I contact for laptop repairs?,internal,original,
+How do I reverse a string in Python?,coding,original,
+How do I change my plan from monthly to yearly billing?,support,original,
+What is a good agenda for a 30 minute weekly team meeting?,internal,original,
+Refactor this function to be more readable: `def f(a): return [x*2 for x in a if x%2==0 and x>0]`,coding,original,
+Where can I see my order history?,support,original,
+"Design a rate limiter for an API that serves 10,000 requests per second across multiple servers. Explain the algorithm and data store you would use.",coding,original,
+What should be included in a good onboarding checklist for a new developer?,internal,original,
+How do I turn on two-factor authentication?,support,original,
+Write a Python function that checks whether a string is a palindrome.,coding,original,
+What should I do if I was charged twice for one order?,support,original,
+How long does a refund take to reach my bank account?,support,original,
+How do I submit a travel expense claim?,internal,original,
+Draft a short message to the team announcing that the release is delayed by one week.,internal,original,
+Explain the difference between a refund and store credit to a customer who is confused.,support,original,
+What is the difference between a list and a tuple in Python?,coding,original,
+Write a polite reply to a customer who is angry that their order is two weeks late and wants compensation.,support,original,
+How can I contact customer support?,support,original,
+Explain what an API is in one paragraph.,coding,original,
+How long does standard shipping take?,support,original,
+How do I delete my account permanently?,support,original,
+How can I get reimbursed for travel costs?,internal,paraphrase,How do I submit a travel expense claim?
+Do gift cards expire?,support,original,
+How do I download my invoice?,support,original,
+What is the process for requesting annual leave?,internal,original,
+What happens if I miss the delivery?,support,original,
+How do I cancel my subscription?,support,original,
+Do you ship internationally?,support,original,
+Which ways can I pay?,support,paraphrase,What payment methods do you accept?
+What does HTTP status code 404 mean?,coding,original,
+Write a Python function that merges two sorted lists into one sorted list in O(n) time.,coding,original,
+Why was my card declined?,support,original,
+How should I prepare for a quarterly performance review?,internal,original,
+Can I pause my subscription instead of cancelling it?,support,original,
+What is the difference between GET and POST requests?,coding,original,
+How can I contact customer support?,support,repeat,How can I contact customer support?
+How do I escalate a security incident?,internal,original,
+How do I apply a discount code at checkout?,support,original,
+How do I reset my VPN password?,internal,original,
+I want to stop my subscription. How do I do that?,support,paraphrase,How do I cancel my subscription?
+How can I enable 2FA on my account?,support,paraphrase,How do I turn on two-factor authentication?
+How do I reset my password?,support,original,
+How is the Pro plan different from Basic?,support,paraphrase,What is the difference between the Basic and Pro plans?
+How do I apply for vacation days?,internal,paraphrase,What is the process for requesting annual leave?
+What is a 404 error?,coding,paraphrase,What does HTTP status code 404 mean?
+Write a one-paragraph project status update for a project that is on track but has one hiring risk.,internal,original,
+"How would you design a URL shortener? Cover the database schema, ID generation and scaling.",coding,original,
+How do I report a problem with a seller?,support,original,
+How do I reverse a string in Python?,coding,repeat,How do I reverse a string in Python?
+"Explain the difference between a process and a thread, and when to use each.",coding,original,
+Where can I get a copy of my bill?,support,paraphrase,How do I download my invoice?
+What's the best way to reach your support team?,support,paraphrase,How can I contact customer support?
+How long does standard shipping take?,support,repeat,How long does standard shipping take?
+Write a function in Python to detect a cycle in a linked list and explain why it works.,coding,original,
+Why can't I log in even with the correct password?,support,original,
+"I need to change my VPN password, how?",internal,paraphrase,How do I reset my VPN password?
+How do I unsubscribe from marketing emails?,support,original,
+What is the company's work from home policy?,internal,original,
+How can I stop getting promotional emails?,support,paraphrase,How do I unsubscribe from marketing emails?
+How do I get access to the shared drive?,internal,original,
+How are Python lists different from tuples?,coding,paraphrase,What is the difference between a list and a tuple in Python?
+How do I book a meeting room?,internal,original,
+How do I update my email address on my account?,support,original,
+How do I cancel my subscription?,support,repeat,How do I cancel my subscription?
+What causes a deadlock and how can you prevent it?,coding,original,
+"My payment card got rejected, why?",support,paraphrase,Why was my card declined?
+Write a SQL query to find the second highest salary from an employees table.,coding,original,
+What does git rebase do?,coding,original,
+What does the warranty cover?,support,original,
+When will my refund show up in my bank?,support,paraphrase,How long does a refund take to reach my bank account?
+When should I use GET versus POST?,coding,paraphrase,What is the difference between GET and POST requests?
+How do I add a second user to my account?,support,original,
+Find the bug in this code: `def avg(xs): return sum(xs) / len(xs)` and explain how to fix it.,coding,original,
+"I forgot my password, how can I change it?",support,paraphrase,How do I reset my password?
+Can you deliver to other countries?,support,paraphrase,Do you ship internationally?
+Explain how database indexing speeds up queries and what it costs.,coding,original,
+What is your return policy?,support,original,
+"Compare the trade-offs of building an internal tool in-house versus buying a SaaS product, considering cost, maintenance and security.",internal,original,
+Can I get a refund if the product arrives damaged?,support,original,
+Explain the time complexity of binary search and why.,coding,original,
+Can you explain git rebase?,coding,paraphrase,What does git rebase do?
+What is your return policy?,support,repeat,What is your return policy?
+What does HTTP status code 404 mean?,coding,repeat,What does HTTP status code 404 mean?
+Can you explain how returns work?,support,paraphrase,What is your return policy?
+What are your customer support hours?,support,original,
+How can I reserve a conference room?,internal,paraphrase,How do I book a meeting room?
+When is customer support available?,support,paraphrase,What are your customer support hours?
+Can I exchange an item for a different size?,support,original,
+How do I reset my password?,support,repeat,How do I reset my password?
+Is my payment information stored securely?,support,original,
+What payment methods do you accept?,support,repeat,What payment methods do you accept?
+Why can't I log in even with the correct password?,support,repeat,Why can't I log in even with the correct password?
+"A customer was charged for a premium plan after downgrading, and their usage logs show premium features used during the billing overlap. Should they get a full refund, partial refund or none? Explain the reasoning.",support,original,
+What are your customer support hours?,support,repeat,What are your customer support hours?
+Can I schedule a delivery for a specific date?,support,original,
+How do I reset my VPN password?,internal,repeat,How do I reset my VPN password?
+What is the company's work from home policy?,internal,repeat,What is the company's work from home policy?
+How do I download my invoice?,support,repeat,How do I download my invoice?
+Is there an expiry date on gift cards?,support,paraphrase,Do gift cards expire?
+Can I change my delivery address after placing an order?,support,original,
+How do I get access to the shared drive?,internal,repeat,How do I get access to the shared drive?
+What's the way to reverse a string in Python?,coding,paraphrase,How do I reverse a string in Python?
+How many days does normal delivery take?,support,paraphrase,How long does standard shipping take?
+How do I track my package?,support,original,
+Where can I see where my parcel is?,support,paraphrase,How do I track my package?
+How do I track my package?,support,repeat,How do I track my package?
