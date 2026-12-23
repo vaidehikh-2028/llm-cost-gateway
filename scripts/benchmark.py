@@ -82,7 +82,8 @@ async def patiently(make_call, what: str):
     for attempt in range(len(waits) + 1):
         try:
             return await make_call()
-        except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError, RetryableGateway) as error:
+        except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError, RetryableGateway,
+                httpx.TransportError) as error:  # TransportError includes timeouts talking to the gateway
             if attempt == len(waits):
                 raise OutOfQuota(f"{what}: still failing after retries ({type(error).__name__})") from error
             print(f"    {what}: {type(error).__name__}, waiting {waits[attempt]}s and retrying")
@@ -175,7 +176,8 @@ async def run(rpm: int, limit: int | None) -> bool:
 
     print(f"Benchmark team: {team}. {len(done)} of {len(questions)} requests already done.")
     new_file = not ROWS.exists()
-    async with httpx.AsyncClient(timeout=120) as http:
+    # Worst case inside the gateway: the main model and its backup each time out twice (4 x 45 s).
+    async with httpx.AsyncClient(timeout=240) as http:
         with ROWS.open("a", newline="", encoding="utf-8") as out:
             return await _run_rows(questions, done, team, llm, pacer, large_names, baselines, new_file, http, out)
 

@@ -12,6 +12,8 @@ from openai import AsyncOpenAI
 from app.config import ModelInfo, get_settings
 
 # Where each provider's OpenAI-compatible API lives.
+PROVIDER_TIMEOUT_S = 45  # give up on a slow AI call after this, so the fallback can answer instead
+
 PROVIDER_URLS = {
     "groq": "https://api.groq.com/openai/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
@@ -55,8 +57,10 @@ class LLMClient:
         keys = {"groq": settings.groq_api_key, "gemini": settings.gemini_api_key}
         # One client per provider, created once and reused for every request.
         # max_retries=1: one quick retry, then the gateway's own fallback takes over.
+        # timeout: the library would otherwise wait up to 10 minutes for a stuck model.
         self._clients = {
-            name: AsyncOpenAI(base_url=url, api_key=keys[name] or "missing-key", max_retries=1)
+            name: AsyncOpenAI(base_url=url, api_key=keys[name] or "missing-key",
+                              max_retries=1, timeout=PROVIDER_TIMEOUT_S)
             for name, url in PROVIDER_URLS.items()
         }
 

@@ -91,3 +91,17 @@ def test_config_rejects_a_fallback_that_does_not_exist(tmp_path, monkeypatch):
 
 def test_fallback_field_is_optional():
     assert ModelInfo(alias="a", provider="gemini", name="x", input_per_million=1, output_per_million=1).fallback is None
+
+
+def test_slow_model_times_out_and_falls_back(client, fake_llm):
+    failing_for(fake_llm, "gemini-3.6-flash", openai.APITimeoutError(request=httpx.Request("POST", "http://provider")))
+    reply = ask(client)
+    assert reply.status_code == 200
+    assert reply.headers["X-Gateway-Model"] == "gemini-3.8-flash"
+    assert "APITimeoutError" in reply.headers["X-Gateway-Fallback"]
+
+
+def test_provider_calls_have_a_time_limit():
+    from app.providers import PROVIDER_TIMEOUT_S, LLMClient
+    for sdk_client in LLMClient()._clients.values():
+        assert sdk_client.timeout == PROVIDER_TIMEOUT_S <= 60

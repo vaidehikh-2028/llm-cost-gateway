@@ -127,3 +127,19 @@ def test_baseline_uses_backup_when_large_is_overloaded(bench_env):
     rows = bench.load_rows()
     assert {r["base_model"] for r in rows} == {"gemini-3.8-flash"}
     assert "came from the backup model" in bench.build_report()
+
+
+def test_gateway_timeout_is_retried_not_fatal(bench_env):
+    bench_env.setattr(bench, "LLMClient", lambda: FakeLLM())
+    real = bench.ask_gateway
+    attempts = {"n": 0}
+
+    async def slow_once(http, team, question):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise httpx.ReadTimeout("gateway too slow")
+        return await real(http, team, question)
+
+    bench_env.setattr(bench, "ask_gateway", slow_once)
+    assert asyncio.run(bench.run(rpm=6000, limit=1)) is True
+    assert len(bench.load_rows()) == 1
