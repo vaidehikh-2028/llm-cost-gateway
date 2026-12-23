@@ -15,16 +15,16 @@ models:
 
   large:
     provider: gemini
-    name: gemini-3.8-flash        # Google's most capable Flash model
+    name: gemini-3.6-flash        # capable Flash model; answers reliably on the free tier
     input_per_million: 1.50       # standard price from 1 January 2027 ($0.75 introductory until then)
     output_per_million: 7.50      # ($3.75 introductory until 31 December 2026)
-    fallback: large-backup        # used automatically if 3.8 Flash is overloaded (503) or down
+    fallback: large-backup        # used automatically if 3.6 Flash is overloaded (503) or down
 
   large-backup:
     provider: gemini
-    name: gemini-3.6-flash        # previous Flash model: same price, usually less busy
-    input_per_million: 1.50       # ($0.75 introductory until 31 December 2026)
-    output_per_million: 7.50      # ($3.75 introductory until 31 December 2026)
+    name: gemini-3.8-flash        # newest Flash model: same price, often overloaded on the free tier
+    input_per_million: 1.50
+    output_per_million: 7.50
 
 # To use Groq instead, set provider: groq and a Groq model name, and put
 # GROQ_API_KEY in .env.

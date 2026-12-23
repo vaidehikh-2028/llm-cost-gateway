@@ -54,8 +54,9 @@ class LLMClient:
         settings = get_settings()
         keys = {"groq": settings.groq_api_key, "gemini": settings.gemini_api_key}
         # One client per provider, created once and reused for every request.
+        # max_retries=1: one quick retry, then the gateway's own fallback takes over.
         self._clients = {
-            name: AsyncOpenAI(base_url=url, api_key=keys[name] or "missing-key")
+            name: AsyncOpenAI(base_url=url, api_key=keys[name] or "missing-key", max_retries=1)
             for name, url in PROVIDER_URLS.items()
         }
 

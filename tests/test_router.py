@@ -50,7 +50,7 @@ def test_auto_sends_easy_questions_to_the_cheap_model(client, fake_llm):
 
 def test_auto_sends_hard_questions_to_the_expensive_model(client, fake_llm):
     response = ask(client, "Design a database schema for a library with loans and fines")
-    assert response.headers["X-Gateway-Model"] == "gemini-3.8-flash"
+    assert response.headers["X-Gateway-Model"] == "gemini-3.6-flash"
     assert response.headers["X-Gateway-Route"].startswith("large;")
 
 

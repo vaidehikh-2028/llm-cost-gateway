@@ -67,7 +67,7 @@ def test_full_run_measures_cost_cache_and_quality(bench_env):
     rows = bench.load_rows()
     assert [r["gw_cache"] for r in rows] == ["MISS", "MISS", "HIT"]  # the exact repeat came from the cache
     assert rows[0]["gw_model"] == "gemini-3.1-flash-lite"  # easy question: router chose the cheap model
-    assert rows[1]["gw_model"] == "gemini-3.8-flash"  # hard question: expensive model
+    assert rows[1]["gw_model"] == "gemini-3.6-flash"  # hard question: expensive model
     assert rows[1]["verdict"] == "pass" and rows[1]["judge_score"] == ""  # not judged: it IS the expensive model
     assert rows[0]["judge_score"] == "9" and rows[2]["judge_score"] == "9"  # cheap and cached answers were judged
     assert rows[2]["base_answer"] == rows[0]["base_answer"]  # repeat reused the baseline: one call, not two
@@ -118,12 +118,12 @@ def test_question_file_is_well_formed():
 def test_baseline_uses_backup_when_large_is_overloaded(bench_env):
     class OverloadedLarge(FakeLLM):
         async def chat(self, model, messages, **options):
-            if model.name == "gemini-3.8-flash":
+            if model.name == "gemini-3.6-flash":
                 raise openai.InternalServerError("503", response=httpx.Response(503, request=httpx.Request("POST", "http://x")), body=None)
             return await super().chat(model, messages, **options)
 
     bench_env.setattr(bench, "LLMClient", lambda: OverloadedLarge())
     assert asyncio.run(bench.run(rpm=6000, limit=None)) is True
     rows = bench.load_rows()
-    assert {r["base_model"] for r in rows} == {"gemini-3.6-flash"}
+    assert {r["base_model"] for r in rows} == {"gemini-3.8-flash"}
     assert "came from the backup model" in bench.build_report()

@@ -28,7 +28,7 @@ def test_reply_says_what_the_request_cost(client):
     response = ask(client, model="large")  # fake AI: 12 input + 3 output tokens
     expected = cost_usd(get_models()["large"], 12, 3)
     assert float(response.headers["X-Gateway-Cost-USD"]) == pytest.approx(expected)
-    assert response.headers["X-Gateway-Model"] == "gemini-3.8-flash"
+    assert response.headers["X-Gateway-Model"] == "gemini-3.6-flash"
 
 
 def test_usage_totals_per_team_and_model(client):

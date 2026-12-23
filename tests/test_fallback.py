@@ -31,12 +31,12 @@ def failing_for(fake_llm, failing_name, error):
 
 @pytest.mark.parametrize("status", [503, 429])
 def test_overloaded_model_falls_back_to_its_backup(client, fake_llm, status):
-    failing_for(fake_llm, "gemini-3.8-flash", overloaded(status))
+    failing_for(fake_llm, "gemini-3.6-flash", overloaded(status))
     reply = ask(client)
     assert reply.status_code == 200
-    assert reply.headers["X-Gateway-Model"] == "gemini-3.6-flash"
-    assert reply.headers["X-Gateway-Fallback"].startswith("gemini-3.8-flash -> gemini-3.6-flash")
-    assert [m.name for m, _, _ in fake_llm.calls] == ["gemini-3.8-flash", "gemini-3.6-flash"]
+    assert reply.headers["X-Gateway-Model"] == "gemini-3.8-flash"
+    assert reply.headers["X-Gateway-Fallback"].startswith("gemini-3.6-flash -> gemini-3.8-flash")
+    assert [m.name for m, _, _ in fake_llm.calls] == ["gemini-3.6-flash", "gemini-3.8-flash"]
     # Cost uses the backup model's prices, because that is the model that was paid.
     backup = get_models()["large-backup"]
     assert float(reply.headers["X-Gateway-Cost-USD"]) == pytest.approx(cost_usd(backup, 12, 3))
@@ -44,7 +44,7 @@ def test_overloaded_model_falls_back_to_its_backup(client, fake_llm, status):
 
 def test_bad_key_is_not_retried_on_the_backup(client, fake_llm):
     request = httpx.Request("POST", "http://provider")
-    failing_for(fake_llm, "gemini-3.8-flash",
+    failing_for(fake_llm, "gemini-3.6-flash",
                 openai.AuthenticationError("bad key", response=httpx.Response(401, request=request), body=None))
     assert ask(client).status_code == 502
     assert len(fake_llm.calls) == 1  # the backup uses the same key, so it would fail too
@@ -66,7 +66,7 @@ def test_both_failing_returns_502(client, fake_llm):
 
 
 def test_fallback_answers_are_cached_under_the_original_slot(client, fake_llm):
-    failing_for(fake_llm, "gemini-3.8-flash", overloaded())
+    failing_for(fake_llm, "gemini-3.6-flash", overloaded())
     q = {"model": "large", "messages": [{"role": "user", "content": "What is the capital of France please"}]}
     client.post("/v1/chat/completions", headers={"X-Team": "support"}, json=q)
     second = client.post("/v1/chat/completions", headers={"X-Team": "support"}, json=q)
