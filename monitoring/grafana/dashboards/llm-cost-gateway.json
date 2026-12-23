@@ -41,7 +41,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "currencyUSD",
-          "decimals": 4,
+          "decimals": 6,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -95,7 +95,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "currencyUSD",
-          "decimals": 4,
+          "decimals": 6,
           "thresholds": {
             "mode": "absolute",
             "steps": [
