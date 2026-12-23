@@ -7,6 +7,8 @@ request cost.
 
 import asyncio
 import logging
+
+import openai
 import re
 import time
 import uuid
@@ -24,7 +26,7 @@ from app.cache_policy import skip_reason
 from app.config import get_models, get_settings
 from app.db import RequestRecord, Store
 from app.embeddings import Embedder, SentenceTransformerEmbedder
-from app.metrics import BUDGET_ACTIONS, BUDGET_USED, ERRORS, ROUTES, record_request
+from app.metrics import BUDGET_ACTIONS, BUDGET_USED, ERRORS, FALLBACKS, ROUTES, record_request
 from app.pricing import cost_usd
 from app.providers import LLMClient
 from app.router import CHEAP, EXPENSIVE, RouteDecision, Router
@@ -77,7 +79,7 @@ async def housekeeping_loop(store: Store) -> None:
         await asyncio.sleep(HOUSEKEEPING_SECONDS)
 
 
-app = FastAPI(title="LLM Cost Gateway", version="0.7.1", lifespan=lifespan)
+app = FastAPI(title="LLM Cost Gateway", version="0.8.0", lifespan=lifespan)
 app.mount("/metrics", make_asgi_app())  # Prometheus reads live numbers from here
 
 
@@ -159,6 +161,15 @@ def add_budget_headers(response: Response, budget: BudgetStatus) -> None:
     response.headers["X-Gateway-Budget-Remaining-USD"] = f"{budget.remaining_usd:.8f}"
     if budget.action == "warn":
         response.headers["X-Gateway-Budget-Warning"] = f"{budget.used_ratio:.0%} of monthly budget used"
+
+
+def is_temporary(error: Exception) -> bool:
+    """Errors a different model may not have: overload, rate limit, outage, retired model.
+
+    A bad API key or a bad request would fail on the backup too, so those are not retried.
+    """
+    return isinstance(error, (openai.RateLimitError, openai.InternalServerError, openai.APIConnectionError,
+                              openai.NotFoundError))
 
 
 def add_route_header(response: Response, route: RouteDecision | None) -> None:
@@ -260,13 +271,25 @@ async def chat_completions(
 
     # 3. Ask the AI, record the cost, and remember the answer.
     options = {k: v for k, v in {"temperature": request.temperature, "max_tokens": request.max_tokens}.items() if v is not None}
+    slot = model  # the model this request was meant for; `model` becomes the one that answered
     try:
         result = await llm.chat(model, messages, **options)
     except Exception as error:
-        # The provider failed (down, rate limit, bad key...). Count it so alerts
-        # can fire, and give the app a clear "bad gateway" error instead of a crash.
+        # The provider failed (overloaded, rate limit, bad key...). Count it so alerts can fire.
         ERRORS.labels(model=model.alias, error=type(error).__name__).inc()
-        raise HTTPException(status_code=502, detail=f"AI provider error from {model.provider}: {type(error).__name__}")
+        backup = models.get(model.fallback) if model.fallback and is_temporary(error) else None
+        if backup is None:
+            raise HTTPException(status_code=502, detail=f"AI provider error from {model.provider}: {type(error).__name__}")
+        # Provider fallback: try the backup model instead of failing the request.
+        try:
+            result = await llm.chat(backup, messages, **options)
+        except Exception as backup_error:
+            ERRORS.labels(model=backup.alias, error=type(backup_error).__name__).inc()
+            raise HTTPException(status_code=502,
+                                detail=f"AI provider error from {model.provider} and backup: {type(backup_error).__name__}")
+        FALLBACKS.labels(from_model=model.alias, to_model=backup.alias).inc()
+        response.headers["X-Gateway-Fallback"] = f"{model.name} -> {backup.name} ({type(error).__name__})"
+        model = backup
     latency_ms = round((time.perf_counter() - started) * 1000)
 
     cost = cost_usd(model, result.input_tokens, result.output_tokens)
@@ -282,7 +305,7 @@ async def chat_completions(
         requested_model=requested, route_p_easy=route.p_easy if route else None,
     ))
     if lookup and result.finish_reason == "stop":  # never reuse an answer that was cut off
-        await cache.save(x_team, model.alias, messages, lookup.embedding, result.text, cost)
+        await cache.save(x_team, slot.alias, messages, lookup.embedding, result.text, cost)  # found again under the same slot
 
     # Extra headers tell the calling app what this request cost and which model answered.
     add_route_header(response, route)

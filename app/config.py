@@ -42,6 +42,7 @@ class ModelInfo(BaseModel):
     name: str
     input_per_million: float
     output_per_million: float
+    fallback: str | None = None  # alias to try if this model is overloaded or down
 
 
 @lru_cache
@@ -53,4 +54,8 @@ def get_settings() -> Settings:
 def get_models() -> dict[str, ModelInfo]:
     """Read config/models.yaml into {alias: ModelInfo}."""
     raw = yaml.safe_load(get_settings().models_file.read_text())
-    return {alias: ModelInfo(alias=alias, **info) for alias, info in raw["models"].items()}
+    models = {alias: ModelInfo(alias=alias, **info) for alias, info in raw["models"].items()}
+    for model in models.values():
+        if model.fallback is not None and (model.fallback not in models or model.fallback == model.alias):
+            raise ValueError(f"Model '{model.alias}' has fallback '{model.fallback}', which is not another model alias.")
+    return models

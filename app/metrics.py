@@ -26,6 +26,8 @@ SAVED = Counter(
 TOKENS = Counter("gateway_tokens_total", "Tokens sent to and received from AI providers", ["model", "direction"])
 ROUTES = Counter("gateway_route_decisions_total", "Model choices made by the smart router", ["model", "method"])
 ERRORS = Counter("gateway_provider_errors_total", "AI provider calls that failed", ["model", "error"])
+FALLBACKS = Counter("gateway_fallbacks_total", "Requests answered by a backup model because the first one failed",
+                    ["from_model", "to_model"])
 BUDGET_USED = Gauge("gateway_budget_used_ratio", "Share of this month's budget a team has spent (1 = all of it)", ["team"])
 BUDGET_ACTIONS = Counter(
     "gateway_budget_actions_total", "Requests changed by the budget guard",

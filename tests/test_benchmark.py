@@ -113,3 +113,17 @@ def test_question_file_is_well_formed():
             seen.add(row["question"])
         else:
             assert row["original"] in seen  # every repeat or rewording comes after its original
+
+
+def test_baseline_uses_backup_when_large_is_overloaded(bench_env):
+    class OverloadedLarge(FakeLLM):
+        async def chat(self, model, messages, **options):
+            if model.name == "gemini-3.8-flash":
+                raise openai.InternalServerError("503", response=httpx.Response(503, request=httpx.Request("POST", "http://x")), body=None)
+            return await super().chat(model, messages, **options)
+
+    bench_env.setattr(bench, "LLMClient", lambda: OverloadedLarge())
+    assert asyncio.run(bench.run(rpm=6000, limit=None)) is True
+    rows = bench.load_rows()
+    assert {r["base_model"] for r in rows} == {"gemini-3.6-flash"}
+    assert "came from the backup model" in bench.build_report()

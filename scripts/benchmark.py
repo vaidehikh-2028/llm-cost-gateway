@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import get_models  # noqa: E402
 from app.judge import judge_messages, parse_verdict  # noqa: E402
+from app.main import is_temporary  # noqa: E402
 from app.pricing import cost_usd  # noqa: E402
 from app.providers import LLMClient  # noqa: E402
 
@@ -53,7 +54,7 @@ RETRY_WAITS = [15, 30, 60, 120]  # seconds
 
 FIELDS = ["n", "question", "domain", "kind",
           "gw_model", "gw_cache", "gw_route", "gw_cost_usd", "gw_latency_s", "gw_answer",
-          "base_cost_usd", "base_latency_s", "base_answer",
+          "base_model", "base_cost_usd", "base_latency_s", "base_answer",
           "judge_score", "judge_reason", "verdict"]
 
 
@@ -110,16 +111,28 @@ def parse_gateway_reply(reply: httpx.Response, latency: float) -> dict:
             "gw_latency_s": round(latency, 3), "gw_answer": reply.json()["choices"][0]["message"]["content"]}
 
 
+async def chat_large(llm: LLMClient, messages: list[dict], **options):
+    """Ask the expensive model; if it is overloaded, use its configured backup, like the gateway does."""
+    models = get_models()
+    large = models["large"]
+    try:
+        return await llm.chat(large, messages, **options), large
+    except Exception as error:
+        if not (large.fallback and is_temporary(error)):
+            raise
+        backup = models[large.fallback]
+        return await llm.chat(backup, messages, **options), backup
+
+
 async def ask_baseline(llm: LLMClient, question: str) -> dict:
-    large = get_models()["large"]
     started = time.perf_counter()
-    result = await llm.chat(large, [{"role": "user", "content": question}])
-    return {"base_cost_usd": cost_usd(large, result.input_tokens, result.output_tokens),
+    result, used = await chat_large(llm, [{"role": "user", "content": question}])
+    return {"base_model": used.name, "base_cost_usd": cost_usd(used, result.input_tokens, result.output_tokens),
             "base_latency_s": round(time.perf_counter() - started, 3), "base_answer": result.text}
 
 
 async def judge(llm: LLMClient, question: str, reference: str, candidate: str) -> dict:
-    result = await llm.chat(get_models()["large"], judge_messages(question, reference, candidate), temperature=0)
+    result, _ = await chat_large(llm, judge_messages(question, reference, candidate), temperature=0)
     verdict = parse_verdict(result.text)
     if verdict is None:
         return {"judge_score": "", "judge_reason": "unreadable judge reply", "verdict": "unjudged"}
@@ -156,17 +169,18 @@ async def run(rpm: int, limit: int | None) -> bool:
     done = load_rows()
     team = team_for_run()
     llm, pacer = LLMClient(), Pacer(rpm)
-    large_name = get_models()["large"].name
+    models = get_models()
+    large_names = {models["large"].name} | ({models[models["large"].fallback].name} if models["large"].fallback else set())
     baselines = {r["question"]: r for r in done}  # an exact repeat reuses the baseline already paid for
 
     print(f"Benchmark team: {team}. {len(done)} of {len(questions)} requests already done.")
     new_file = not ROWS.exists()
     async with httpx.AsyncClient(timeout=120) as http:
         with ROWS.open("a", newline="", encoding="utf-8") as out:
-            return await _run_rows(questions, done, team, llm, pacer, large_name, baselines, new_file, http, out)
+            return await _run_rows(questions, done, team, llm, pacer, large_names, baselines, new_file, http, out)
 
 
-async def _run_rows(questions, done, team, llm, pacer, large_name, baselines, new_file, http, out) -> bool:
+async def _run_rows(questions, done, team, llm, pacer, large_names, baselines, new_file, http, out) -> bool:
     """Process each request in order, saving a row as soon as it is complete."""
     writer = csv.DictWriter(out, fieldnames=FIELDS)
     if new_file:
@@ -187,12 +201,12 @@ async def _run_rows(questions, done, team, llm, pacer, large_name, baselines, ne
 
             if text in baselines:
                 prev = baselines[text]
-                row |= {k: prev[k] for k in ("base_cost_usd", "base_latency_s", "base_answer")}
+                row |= {k: prev[k] for k in ("base_model", "base_cost_usd", "base_latency_s", "base_answer")}
             else:
                 await pacer.wait()
                 row |= await patiently(lambda: ask_baseline(llm, text), "baseline")
 
-            fresh_from_large = row["gw_cache"] != "HIT" and row["gw_model"] == large_name
+            fresh_from_large = row["gw_cache"] != "HIT" and row["gw_model"] in large_names
             if fresh_from_large:
                 row |= {"judge_score": "", "judge_reason": "answered by the expensive model itself",
                         "verdict": "pass"}
@@ -228,7 +242,7 @@ def build_report() -> str:
     hits = [r for r in rows if r["gw_cache"] == "HIT"]
     misses = [r for r in rows if r["gw_cache"] != "HIT"]
     to_small = [r for r in misses if r["gw_model"] == small]
-    to_large = [r for r in misses if r["gw_model"] == large]
+    to_large = [r for r in misses if r["gw_model"] != small]  # expensive model or its backup
     judged = [r for r in rows if r["verdict"] in ("pass", "fail")]
     passed = [r for r in rows if r["verdict"] == "pass"]
     unjudged = [r for r in rows if r["verdict"] == "unjudged"]
@@ -276,6 +290,12 @@ def build_report() -> str:
               "- Costs use the per-token prices in config/models.yaml. The run itself used the free tier.",
               "- The judge is the same model family as the baseline, so it may slightly favour that style of answer.",
               ]
+    backup_base = [r for r in rows if r.get("base_model") and r["base_model"] != large]
+    if backup_base:
+        lines.append(f"- {len(backup_base)} baseline answers came from the backup model because {large} was overloaded.")
+    gw_backup = [r for r in misses if r["gw_model"] not in (large, small)]
+    if gw_backup:
+        lines.append(f"- {len(gw_backup)} gateway answers came from the backup model (provider fallback).")
     if wrong_hits:
         lines += ["", "## Cache hits the judge marked wrong", ""]
         lines += [f"- \"{r['question']}\" (score {r['judge_score']}): {r['judge_reason']}" for r in wrong_hits]
