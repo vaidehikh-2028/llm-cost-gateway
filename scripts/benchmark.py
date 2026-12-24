@@ -50,6 +50,18 @@ STATE = RESULTS / "benchmark_state.json"
 REPORT = RESULTS / "benchmark_report.md"
 GATEWAY = "http://localhost:8000"
 PASS_MARK = 8
+# Real apps send a system prompt with every request, so the benchmark does too
+# (one per kind of app). Without one, "Do you offer student discounts?" has no
+# company to be about, and the models guess.
+SYSTEM_PROMPTS = {
+    "support": ("You are the customer support assistant for ShopKart, an online store in India that sells "
+                "electronics and clothing. Answer customers' questions politely and briefly. If you do not know "
+                "a store-specific detail, explain the usual process and suggest contacting ShopKart support."),
+    "internal": ("You are the internal helpdesk assistant for employees of a mid-sized software company. "
+                 "Answer briefly and practically. If a detail depends on company policy, say what is typical "
+                 "and point to HR or IT."),
+    "coding": "You are a helpful programming assistant for software engineers. Answer clearly and concisely.",
+}
 # The judge grades an answer against a reference answer, an easier job than writing one,
 # so it runs on Flash-Lite (500 free requests a day) and leaves the Flash quota for baselines.
 JUDGE_MODEL = "gemini-3.5-flash-lite"
@@ -97,11 +109,15 @@ class RetryableGateway(Exception):
     """The gateway answered 502 because the AI provider refused (usually a rate limit)."""
 
 
-async def ask_gateway(http: httpx.AsyncClient, team: str, question: str) -> dict:
+def messages_for(domain: str, question: str) -> list[dict]:
+    return [{"role": "system", "content": SYSTEM_PROMPTS[domain]}, {"role": "user", "content": question}]
+
+
+async def ask_gateway(http: httpx.AsyncClient, team: str, domain: str, question: str) -> dict:
     started = time.perf_counter()
     reply = await http.post(f"{GATEWAY}/v1/chat/completions",
                             headers={"X-Team": team, "X-Feature": "benchmark"},
-                            json={"model": "auto", "messages": [{"role": "user", "content": question}]})
+                            json={"model": "auto", "messages": messages_for(domain, question)})
     return parse_gateway_reply(reply, time.perf_counter() - started)
 
 
@@ -128,9 +144,9 @@ async def chat_large(llm: LLMClient, messages: list[dict], **options):
         return await llm.chat(backup, messages, **options), backup
 
 
-async def ask_baseline(llm: LLMClient, question: str) -> dict:
+async def ask_baseline(llm: LLMClient, domain: str, question: str) -> dict:
     started = time.perf_counter()
-    result, used = await chat_large(llm, [{"role": "user", "content": question}])
+    result, used = await chat_large(llm, messages_for(domain, question))
     return {"base_model": used.name, "base_cost_usd": cost_usd(used, result.input_tokens, result.output_tokens),
             "base_latency_s": round(time.perf_counter() - started, 3), "base_answer": result.text}
 
@@ -140,8 +156,9 @@ def judge_model() -> ModelInfo:
     return ModelInfo(alias="judge", provider="gemini", name=JUDGE_MODEL, input_per_million=0, output_per_million=0)
 
 
-async def judge(llm: LLMClient, question: str, reference: str, candidate: str) -> dict:
-    result = await llm.chat(judge_model(), judge_messages(question, reference, candidate), temperature=0)
+async def judge(llm: LLMClient, domain: str, question: str, reference: str, candidate: str) -> dict:
+    asked = f"(Asked to this assistant: {SYSTEM_PROMPTS[domain]})\n\n{question}"
+    result = await llm.chat(judge_model(), judge_messages(asked, reference, candidate), temperature=0)
     verdict = parse_verdict(result.text)
     if verdict is None:
         return {"judge_score": "", "judge_reason": "unreadable judge reply", "verdict": "unjudged"}
@@ -198,7 +215,7 @@ async def _run_rows(questions, done, team, llm, pacer, large_names, baselines, n
     for n, q in enumerate(questions, start=1):
         if n <= len(done):
             continue
-        text = q["question"]
+        text, domain = q["question"], q["domain"]
         try:
             row = {"n": n, "question": text, "domain": q["domain"], "kind": q["kind"]}
             pending = read_state().get("pending")
@@ -206,7 +223,7 @@ async def _run_rows(questions, done, team, llm, pacer, large_names, baselines, n
                 row |= pending["gateway"]  # asking again would hit the cache this answer created
             else:
                 await pacer.wait()
-                row |= await patiently(lambda: ask_gateway(http, team, text), "gateway")
+                row |= await patiently(lambda: ask_gateway(http, team, domain, text), "gateway")
                 write_state(pending={"n": n, "gateway": {k: row[k] for k in FIELDS if k.startswith("gw_")}})
 
             fresh_from_large = row["gw_cache"] != "HIT" and row["gw_model"] in large_names
@@ -221,7 +238,7 @@ async def _run_rows(questions, done, team, llm, pacer, large_names, baselines, n
                         "base_latency_s": row["gw_latency_s"], "base_answer": row["gw_answer"]}
             else:
                 await pacer.wait()
-                row |= await patiently(lambda: ask_baseline(llm, text), "baseline")
+                row |= await patiently(lambda: ask_baseline(llm, domain, text), "baseline")
 
             if fresh_from_large:
                 row |= {"judge_score": "", "judge_reason": "answered by the expensive model itself",
@@ -231,7 +248,7 @@ async def _run_rows(questions, done, team, llm, pacer, large_names, baselines, n
                 row |= {k: prev[k] for k in ("judge_score", "judge_reason", "verdict")}
             else:
                 await pacer.wait()
-                row |= await patiently(lambda: judge(llm, text, row["base_answer"], row["gw_answer"]), "judge")
+                row |= await patiently(lambda: judge(llm, domain, text, row["base_answer"], row["gw_answer"]), "judge")
         except OutOfQuota as error:
             print(f"\nStopped at request {n}: {error}.\nProgress is saved. "
                   "Run the same command again later (daily limits reset at midnight Pacific time).")
@@ -278,7 +295,8 @@ def build_report() -> str:
         "# Benchmark results", "",
         f"{total} requests ({len(by_kind['original'])} original questions, {len(by_kind['paraphrase'])} reworded, "
         f"{len(by_kind['repeat'])} exact repeats) across support, internal and coding questions.",
-        f"Baseline = every request sent straight to the expensive model ({large}).", "",
+        f"Baseline = every request sent straight to the expensive model ({large}).",
+        "Each request carries a system prompt for its kind of app (store support, internal helpdesk, coding help).", "",
         "| Metric | Result |", "|---|---|",
         f"| Cost without gateway | ${base_cost:.6f} |",
         f"| Cost with gateway | ${gw_cost:.6f} |",

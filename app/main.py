@@ -79,7 +79,7 @@ async def housekeeping_loop(store: Store) -> None:
         await asyncio.sleep(HOUSEKEEPING_SECONDS)
 
 
-app = FastAPI(title="LLM Cost Gateway", version="0.8.0", lifespan=lifespan)
+app = FastAPI(title="LLM Cost Gateway", version="0.8.1", lifespan=lifespan)
 app.mount("/metrics", make_asgi_app())  # Prometheus reads live numbers from here
 
 

@@ -12,7 +12,7 @@ from prometheus_client import REGISTRY
 
 from app.assistant import ToolError, run_tool
 from app.db import Store
-from app.cache import conversation_text
+from app.cache import embedding_text
 from app.embeddings import HashingEmbedder
 from app.judge import parse_verdict
 from app.main import app, get_embedder, refresh_budget_gauges
@@ -197,4 +197,4 @@ def test_training_embeds_the_same_text_as_the_gateway(tmp_path):
 
     questions = [f"easy question {i}" for i in range(5)] + [f"design a hard system {i}" for i in range(5)]
     train(questions, ["easy"] * 5 + ["hard"] * 5, Recorder(), "hashing", tmp_path / "r.joblib")
-    assert seen[0] == conversation_text([{"role": "user", "content": "easy question 0"}])
+    assert seen[0] == embedding_text([{"role": "user", "content": "easy question 0"}])

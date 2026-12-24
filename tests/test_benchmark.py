@@ -49,11 +49,11 @@ def bench_env(client, tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "STATE", tmp_path / "results" / "state.json")
     monkeypatch.setattr(bench, "RETRY_WAITS", [0])
 
-    async def gateway_via_test_client(http, team, question):
+    async def gateway_via_test_client(http, team, domain, question):
         started = time.perf_counter()
         reply = await asyncio.to_thread(client.post, "/v1/chat/completions",
                                         headers={"X-Team": team, "X-Feature": "benchmark"},
-                                        json={"model": "auto", "messages": [{"role": "user", "content": question}]})
+                                        json={"model": "auto", "messages": bench.messages_for(domain, question)})
         return bench.parse_gateway_reply(reply, time.perf_counter() - started)
 
     monkeypatch.setattr(bench, "ask_gateway", gateway_via_test_client)
@@ -139,12 +139,35 @@ def test_gateway_timeout_is_retried_not_fatal(bench_env):
     real = bench.ask_gateway
     attempts = {"n": 0}
 
-    async def slow_once(http, team, question):
+    async def slow_once(http, team, domain, question):
         attempts["n"] += 1
         if attempts["n"] == 1:
             raise httpx.ReadTimeout("gateway too slow")
-        return await real(http, team, question)
+        return await real(http, team, domain, question)
 
     bench_env.setattr(bench, "ask_gateway", slow_once)
     assert asyncio.run(bench.run(rpm=6000, limit=1)) is True
     assert len(bench.load_rows()) == 1
+
+
+def test_every_request_carries_its_apps_system_prompt(bench_env):
+    llm = FakeLLM()
+    seen = []
+    original = llm.chat
+
+    async def spy(model, messages, **options):
+        seen.append(messages)
+        return await original(model, messages, **options)
+
+    llm.chat = spy
+    bench_env.setattr(bench, "LLMClient", lambda: llm)
+    asyncio.run(bench.run(rpm=6000, limit=1))
+    baseline_call = seen[0]
+    assert baseline_call[0] == {"role": "system", "content": bench.SYSTEM_PROMPTS["support"]}
+    judge_call = seen[1]
+    assert "ShopKart" in judge_call[-1]["content"]  # the judge knows which assistant was asked
+
+
+def test_every_question_domain_has_a_system_prompt():
+    with open("data/benchmark_questions.csv", newline="", encoding="utf-8") as f:
+        assert {row["domain"] for row in csv.DictReader(f)} <= set(bench.SYSTEM_PROMPTS)
